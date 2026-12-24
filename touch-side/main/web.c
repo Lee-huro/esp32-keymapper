@@ -47,7 +47,7 @@ extern const char hand_js_start[] asm("_binary_hand_js_start");
 extern const char hand_js_end[] asm("_binary_hand_js_end");
 
 static char ssid[16], pass[64];
-static volatile uint32_t last_use_ms;      // 最後一次有人用網頁（或連上熱點）
+static atomic_uint last_use_ms;           // 開啟 Wi-Fi 或上次收到設定網頁的請求
 static volatile bool want_off, want_config, want_restart, want_on;
 // 網頁切換輸出模式要重新開機；開機後熱點預設是關的，用這個記號讓熱點自動打開，網頁重新連上就能繼續
 #define RESUME_MAGIC 0x57494649u
@@ -66,7 +66,7 @@ static atomic_bool scan_done;
 static atomic_uint home_ip;
 
 static uint32_t now_ms(void) { return (uint32_t)(esp_timer_get_time() / 1000); }
-static void used(void) { last_use_ms = now_ms(); }
+static void used(void) { atomic_store(&last_use_ms, now_ms()); }
 
 // ---------------------------------------------------------------- 編輯中按下的鍵
 
@@ -87,18 +87,20 @@ void web_key_event(uint8_t code, bool down)
 
 static esp_err_t send_text(httpd_req_t *r, const char *type, const char *start, const char *end)
 {
+    used();
     httpd_resp_set_type(r, type);
     httpd_resp_set_hdr(r, "Cache-Control", "no-cache");
     return httpd_resp_send(r, start, end - start - 1);       // EMBED_TXTFILES 在結尾多加了 \0
 }
 
-static esp_err_t get_html(httpd_req_t *r) { used(); return send_text(r, "text/html; charset=utf-8", html_start, html_end); }
+static esp_err_t get_html(httpd_req_t *r) { return send_text(r, "text/html; charset=utf-8", html_start, html_end); }
 static esp_err_t get_hand_js(httpd_req_t *r) { return send_text(r, "application/javascript; charset=utf-8", hand_js_start, hand_js_end); }
 static esp_err_t get_js(httpd_req_t *r) { return send_text(r, "application/javascript; charset=utf-8", js_start, js_end); }
 
 
 static esp_err_t send_json(httpd_req_t *r, const char *s)
 {
+    used();
     httpd_resp_set_type(r, "application/json");
     httpd_resp_set_hdr(r, "Cache-Control", "no-store");
     return httpd_resp_sendstr(r, s);
@@ -126,6 +128,7 @@ static esp_err_t not_found(httpd_req_t *r, httpd_err_code_t err)
 
 static esp_err_t get_profile(httpd_req_t *r)
 {
+    used();
     static uint8_t buf[PROFILE_MAX_LEN];
     uint8_t rev[2];
     config_lock();
@@ -283,6 +286,7 @@ static esp_err_t post_config_save(httpd_req_t *r)
 
 static esp_err_t get_config_model(httpd_req_t *r)
 {
+    used();
     uint16_t n = config_get_model(config_active_id(), config_body, CONFIG_MODEL_MAX);
     httpd_resp_set_type(r, "application/json");
     httpd_resp_set_hdr(r, "Cache-Control", "no-store");
@@ -305,6 +309,7 @@ static esp_err_t post_config_model(httpd_req_t *r)
 // 輪盤軌跡（格式見 common/mapper/hand.h）：讀回是空的表示沒有；寫入 n = 0 表示清除，恢復內建輪盤
 static esp_err_t get_hand(httpd_req_t *r)
 {
+    used();
     static uint8_t buf[HAND_MAX_LEN];
     uint16_t n = app_on_get_hand(buf, sizeof buf);
     httpd_resp_set_type(r, "application/octet-stream");
@@ -430,7 +435,6 @@ static esp_err_t get_home_wifi(httpd_req_t *r)
         out[n++] = '"';
     }
     memcpy(out + n, "]}", 3);
-    used();
     return send_json(r, out);
 }
 
@@ -653,7 +657,6 @@ static bool wifi_set(bool on, wifi_mode_t mode)
         esp_wifi_set_ps(WIFI_PS_NONE);
         if (mode == WIFI_MODE_AP) esp_wifi_set_bandwidth(WIFI_IF_AP, WIFI_BW_HT20);
         esp_wifi_set_max_tx_power(TX_POWER);
-        used();
         live_mode = mode;
     } else {
         atomic_store(&home_ip, 0);
@@ -677,7 +680,6 @@ static void on_wifi_event(void *arg, esp_event_base_t base, int32_t id, void *da
         else if (id == IP_EVENT_STA_LOST_IP) atomic_store(&home_ip, 0);
     } else if (id == WIFI_EVENT_SCAN_DONE) atomic_store(&scan_done, true);
     else if (id == WIFI_EVENT_STA_DISCONNECTED) atomic_store(&home_ip, 0);
-    else if (id == WIFI_EVENT_AP_STACONNECTED) used();
 }
 
 static bool enable_sta(void)
@@ -696,7 +698,6 @@ static void fall_back_to_ap(void)
         live_mode = WIFI_MODE_AP;
     }
     atomic_store(&home_ip, 0);
-    used();
     set_join_phase(WIFI_FAILED);
 }
 
@@ -731,7 +732,6 @@ static void start_home_join(const home_wifi_t *net, bool persist)
     joining = *net;
     persist_join = persist;
     join_at = now_ms();
-    used();
     atomic_store(&home_ip, 0);
     set_join_phase(WIFI_WORKING);
     if (!enable_sta() || esp_wifi_set_config(WIFI_IF_STA, &c) != ESP_OK || esp_wifi_connect() != ESP_OK) fall_back_to_ap();
@@ -739,6 +739,7 @@ static void start_home_join(const home_wifi_t *net, bool persist)
 
 static void wifi_open(void)
 {
+    if (!wifi_on) used();
     if (!saved_home.ssid[0]) wifi_set(true, WIFI_MODE_AP);
     else if (wifi_set(true, WIFI_MODE_STA)) start_home_join(&saved_home, false);
     else wifi_set(true, WIFI_MODE_AP);
@@ -757,6 +758,7 @@ static void wifi_reset(void)
     }
     saved_home = (home_wifi_t){0};
     strcpy(pass, DEFAULT_PASS);
+    used();
     if (wifi_set(false, WIFI_MODE_NULL)) wifi_set(true, WIFI_MODE_AP);
     ESP_LOGI(TAG, "Wi-Fi 設定初始化：%s", esp_err_to_name(err));
 }
@@ -788,8 +790,9 @@ static void wifi_task(void *arg)
             esp_restart();
         }
         if (!wifi_on) continue;
-        if (live_mode != WIFI_MODE_STA && !atomic_load(&home_ip) && (int32_t)(now_ms() - last_use_ms) > IDLE_OFF_MS) {
-            ESP_LOGI(TAG, "配網熱點 5 分鐘沒人使用");
+        const uint32_t last = atomic_load(&last_use_ms);
+        if ((int32_t)(now_ms() - last) >= IDLE_OFF_MS) {
+            ESP_LOGI(TAG, "Wi-Fi 5 分鐘未收到設定網頁請求");
             wifi_set(false, WIFI_MODE_NULL);
             continue;
         }
