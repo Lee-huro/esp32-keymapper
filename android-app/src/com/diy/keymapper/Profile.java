@@ -18,6 +18,7 @@ final class Profile {
         float x = .5f, y = .5f, x2 = .6f, y2 = .5f;
         float size = SIZE;                                        // 圓圈半徑，只用來對準遊戲的按鈕，不寫入板子
         float menuR = .2f, menuSens = 1f;                         // 多功能：長按後手指可移動的半徑（相對螢幕高度）、鼠標靈敏度
+        boolean menuCursor;                                     // 多功能長按顯示游標
         int mode = MODE_HOLD;                                     // 只對「按住」類型有效
         int holdMs = 0;                                           // 點按模式的長按判定或其他模式的觸發等待；0 = 預設
         int repeatMs = 100;                                       // 連點間隔
@@ -29,7 +30,7 @@ final class Profile {
         Node(int type, int code, float x, float y) { this.type = type; this.code = code; this.x = x; this.y = y; x2 = Math.min(1, x + .1f); y2 = y; }
 
         /** 寫入板子的觸發旗標，只有按住類型和背包才有 */
-        int flags() { return trigger() | (stopRun ? 16 : 0); }    // NF_STOP_RUN
+        int flags() { return trigger() | (stopRun ? 16 : 0) | (type == MENU && menuCursor ? 128 : 0); }
         private int trigger() {
             if (type == BAG) return bagHold ? 1 : 0;              // NF_BAG_HOLD
             if (type != HOLD) return 0;
@@ -39,7 +40,7 @@ final class Profile {
 
         Node copy() {
             Node k = new Node(type, code, x, y);
-            k.x2 = x2; k.y2 = y2; k.size = size; k.menuR = menuR; k.menuSens = menuSens;
+            k.x2 = x2; k.y2 = y2; k.size = size; k.menuR = menuR; k.menuSens = menuSens; k.menuCursor = menuCursor;
             k.mode = mode; k.holdMs = holdMs; k.repeatMs = repeatMs; k.radius = radius; k.bagHold = bagHold; k.stopRun = stopRun;
             return k;
         }
@@ -241,6 +242,7 @@ final class Profile {
             if (v3) {
                 if (b[o + 17] != 0) return null;
                 k.stopRun = (b[o + 10] & 16) != 0;
+                k.menuCursor = k.type == MENU && (b[o + 10] & 128) != 0;
                 int fl = b[o + 10] & 15;
                 if (k.type == BAG) { k.bagHold = (fl & 1) != 0; fl = 0; }
                 k.mode = (fl & 2) != 0 ? MODE_TAP_RELEASE : (fl & 4) != 0 ? MODE_REPEAT : (fl & 1) != 0 ? MODE_TAP_PRESS : MODE_HOLD;

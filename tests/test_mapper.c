@@ -601,26 +601,26 @@ int main(void)
         P = keep;
     }
 
-    // iOS 系統指標（方案 B 絕對座標游標）：游標期間不出觸點，同步更新 cursor_x/y（支援自訂起點、cursor_seq 與游標靈敏度）
-    reset(); M.cursor_system = true; M.cursor_enabled = true;
+    // 游標支援自訂起點、cursor_seq 和靈敏度；左鍵以觸點沿游標拖動。
+    reset(); M.cursor_enabled = true;
     P.cursor_x = F(.75); P.cursor_y = F(.35);
     uint32_t seq0 = M.cursor_seq;
     S.keys[1] = 0x35; step(1); S.keys[1] = 0; step(6);
     assert(M.cursor_active && M.cursor_seq == seq0 + 1 && near(M.cursor_x, .75f) && near(M.cursor_y, .35f));
-    S.x += 7; S.y -= 3; step(1); assert(M.mouse_dx == 7 && M.mouse_dy == -3 && !downs());
-    step(1); assert(M.mouse_dx == 0 && M.mouse_dy == 0);
+    S.x += 7; S.y -= 3; step(1); assert(!downs());
     P.cursor_sens = 512; S.x += 120; S.y += 54; step(1);              // iOS 同樣支援 2 倍游標靈敏度（2400x1080 下各走 +10%）
     assert(near(M.cursor_x, .75f + 7.f / 2400 + .1f) && near(M.cursor_y, .35f - 3.f / 1080 + .1f));
     P.cursor_sens = 0;
-    S.buttons = 1; step(1); assert(M.mouse_buttons == 1 && !downs());
-    S.buttons = 0; step(1); assert(M.mouse_buttons == 0);
+    S.buttons = 1; step(1); assert(M.touch[1].down && downs() == 1 && !M.mouse_buttons);
+    step(1000); assert(M.touch[1].down);
+    S.buttons = 0; step(1); assert(!M.touch[1].down);
     S.keys[1] = 0x35; step(1); S.keys[1] = 0; S.buttons = 1; step(6);       // 收起游標：左鍵回到鍵位，不再送滑鼠
     assert(!M.cursor_active && M.mouse_buttons == 0);
     S.buttons = 0; step(2);
     S.keys[1] = 0x35; step(1); S.keys[1] = 0; step(6);                      // 再次呼出：回到自訂十字起點且 cursor_seq 遞增
     assert(M.cursor_active && M.cursor_seq == seq0 + 2 && near(M.cursor_x, .75f) && near(M.cursor_y, .35f));
     P.cursor_x = P.cursor_y = F(.5);
-    reset(); M.cursor_system = false;
+    reset();
 
     // 多功能鍵：短按 = 點擊；長按後鼠標拖動同一根手指（不超過半徑），視角暫停，放開時抬起
     P.nodes[5] = (profile_node_t){NODE_MENU, 0x15, F(.6), F(.5), F(.1), 512, 0, 0, 0, 0};   // 半徑 = 10% 螢幕高 = 108 px，靈敏度 2
@@ -660,6 +660,42 @@ int main(void)
         S.keys[0] = 0; step(1); assert(!M.menu_active && !M.touch[slot].down);
         S.keys[0] = 0x15; step(40);
         assert(!M.menu_active && near(M.touch[M.node[5].slot].x, .6f));
+    }
+    P.nodes[5].flags = NF_MENU_CURSOR | NF_MENU_CUSTOM;
+    P.nodes[6] = (profile_node_t){NODE_HOLD, 0x09, F(.8), F(.5)}; // F 也有普通鍵位
+    P.node_count = 7;
+    for (int menu_cursor = 0; menu_cursor < 2; menu_cursor++) {
+        reset(); M.cursor_enabled = true; M.cursor_double_code = 0x09;
+        const uint8_t open = menu_cursor ? 0x15 : P.toggle_code;
+        if (menu_cursor) {
+            S.keys[0] = open; step(190); assert(!downs() && !M.cursor_active);
+            S.keys[0] = 0; step(1); assert(downs() == 1 && near(KEY.x, .6f));
+            step(25); assert(!downs());
+        }
+        S.keys[0] = open; step(menu_cursor ? 201 : 1);
+        assert(M.cursor_active && !!M.menu_active == menu_cursor && !downs());
+        assert(near(M.cursor_x, menu_cursor ? .25f : .5f));
+        assert(near(M.cursor_y, menu_cursor ? .7f : .5f));
+        S.x += 120; step(1);
+        float from = M.cursor_x;
+        S.buttons = 1; step(1); assert(M.touch[1].down && near(M.touch[1].x, from));
+        S.x += 50; step(1000); assert(M.touch[1].down && M.touch[1].x > from);
+        S.buttons = 0; step(1); assert(!downs());
+        S.keys[1] = 0x09; step(1);
+        touch_t first = M.touch[1]; assert(first.down && downs() == 1);
+        S.x += 30; step(24); assert(M.touch[1].down && M.touch[1].x == first.x);
+        step(1); assert(!downs());
+        step(19); assert(!downs());
+        step(1); assert(M.touch[1].down && downs() == 1 && M.touch[1].x == first.x && M.touch[1].y == first.y);
+        step(25); assert(!downs());
+        step(100); assert(!downs());  // 一直按住 F 不會連發
+        S.keys[1] = 0; step(1);
+        S.keys[1] = 0x09; step(1); assert(M.touch[1].down);
+        S.keys[0] = 0; step(1);
+        if (!menu_cursor) { S.keys[0] = open; step(1); S.keys[0] = 0; }
+        step(70); assert(!M.cursor_active && !downs());
+        S.keys[1] = 0; step(1); S.keys[1] = 0x09; step(1);
+        assert(downs() == 1 && KEY.down && near(KEY.x, .8f));
     }
     P.node_count = 5; S.x = S.y = 0; reset();
 

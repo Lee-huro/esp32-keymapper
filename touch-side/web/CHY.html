@@ -783,9 +783,11 @@ function scene() {
     if (n.type === P.MENU && (n === sel || p.nodes.length < 12)) {   // 長按後手指能拖到的範圍
       const mx = X(n.menuOrigin === 'custom' ? n.menuX : n.menuOrigin === 'button' ? n.x : .5);
       const my = Y(n.menuOrigin === 'custom' ? n.menuY : n.menuOrigin === 'button' ? n.y : .5);
-      ctx.strokeStyle = color + '99'; ctx.lineWidth = 2; ctx.setLineDash([6, 5]);
-      ctx.beginPath(); ctx.arc(mx, my, n.menuR * H, 0, 7); ctx.stroke(); ctx.setLineDash([]);
-      if (n === sel && n.menuOrigin !== 'custom') label('選單起點', mx, my - 14, 11);
+      if (!n.menuCursor) {
+        ctx.strokeStyle = color + '99'; ctx.lineWidth = 2; ctx.setLineDash([6, 5]);
+        ctx.beginPath(); ctx.arc(mx, my, n.menuR * H, 0, 7); ctx.stroke(); ctx.setLineDash([]);
+      }
+      if (n === sel && n.menuOrigin !== 'custom') label(n.menuCursor ? '游標起點' : '選單起點', mx, my - 14, 11);
     }
     lens(x, y, r, color);
     if (n === sel) { ctx.strokeStyle = '#fff'; ctx.lineWidth = 2; ctx.beginPath(); ctx.arc(x, y, r + 4, 0, 7); ctx.stroke(); }
@@ -1040,19 +1042,25 @@ function removeButton(to, name, run, compact = false) {
 // 左鍵要用來點畫面、滾輪沒有按住狀態，不能當游標鍵（和 APP 的 toggleAllowed 相同）
 const cursorKeyOk = c => c !== 0 && c !== 0xF0 && c < 0xF5;
 function cursorFields(box) {
-  keyField(box, '呼出按鍵', p.toggleCode, c => p.toggleCode = c, cursorKeyOk);
+  keyField(box, '呼出按鍵', p.toggleCode, c => p.toggleCode = c,
+    c => cursorKeyOk(c) && !(p.cursorDoubleOn && p.cursorDoubleCode === c));
   segments(box, '呼出方式', ['按一下切換', '按住顯示'], p.cursorHold ? 1 : 0, k => { p.cursorHold = k === 1; commit(); panel(); });
 }
 /** 主頁的「遊戲游標」：沒有 APP（iPhone）也能看到、更改呼出的按鍵 */
 function cursorUI() {
   const box = $('#cur');
   if (capture && box.contains(capture.button)) return;        // 正在等按鍵，別重畫掉
-  const s = [p.toggleCode, p.cursorHold, P.uses(p, p.toggleCode), iosMode].join();
+  const s = [p.toggleCode, p.cursorHold, P.uses(p, p.toggleCode), p.cursorDoubleOn, p.cursorDoubleCode, P.uses(p, p.cursorDoubleCode), iosMode].join();
   if (box.dataset.s === s) return;
   box.dataset.s = s;
   box.replaceChildren();
   cursorFields(box);
-  $('#curNote').textContent = iosMode ? 'iPhone 要先打開「設定 → 輔助使用 → 觸控 → AssistiveTouch」（iPad 接上即有圓點）。游標每次從畫面上的十字位置出現，移動鼠標、按左鍵點擊。'
+  toggle(box, '游標雙擊', p.cursorDoubleOn, on => { p.cursorDoubleOn = on; commit(); });
+  if (p.cursorDoubleOn) {
+    keyField(box, '雙擊按鍵', p.cursorDoubleCode, c => p.cursorDoubleCode = c, c => cursorKeyOk(c) && c !== p.toggleCode);
+    if (p.cursorDoubleCode === p.toggleCode) note(box, '雙擊和呼出游標需綁不同按鍵。');
+  }
+  $('#curNote').textContent = iosMode ? 'iPhone 要先打開「設定 → 輔助使用 → 觸控 → AssistiveTouch」（iPad 接上即有圓點）。左鍵可在游標位置點按，按住移動可拖曳。'
     : 'Android 要裝 APP，並打開懸浮球，游標才會出現。有裝 APP 時，APP「設定」裡的按鍵和呼出方式會蓋過這裡。';
 }
 
@@ -1131,9 +1139,11 @@ function panel() {
     box.append(el('button', { className: 'btn wide', textContent: '放回畫面中心', on: { click: () => { p.cursorX = p.cursorY = .5; commit(); } } }));
   } else {
     const n = sel, sh = Math.min(p.screenW, p.screenH);
-    const key = keyField(box, '按鍵', n.code, c => n.code = c);
+    const key = keyField(box, '按鍵', n.code, c => n.code = c, n.type === P.MENU && n.menuCursor ? cursorKeyOk : undefined);
     segments(box, '觸發方式', ['按住', '切換', '滑動', '多功能', '背包'], n.type - 1, k => { n.type = k + 1; commit(); panel(); });
-    note(box, n.type === P.MENU ? '短按：點一下這個位置。長按：手指按住不放，用鼠標拖向要選的東西（像武器輪盤），放開按鍵就選取。'
+    note(box, n.type === P.MENU ? (n.menuCursor
+      ? '短按放開時點一下這個位置。長按顯示游標，左鍵可點按或拖曳，放開多功能鍵就隱藏游標。'
+      : '短按：點一下這個位置。長按：手指按住不放，用鼠標拖向要選的東西（像武器輪盤），放開按鍵就選取。')
       : n.type === P.BAG ? (n.bagHold ? '按住按鍵：點「開」打開背包，同時叫出遊戲游標。放開按鍵：點「關」關閉背包，游標一起收起。' : '按一下：點「開」打開背包，同時叫出遊戲游標。再按一下：點「關」關閉背包，游標一起收起。')
         + '把「開」對準遊戲的背包按鈕，拖動「關」對準背包畫面裡的關閉按鈕。'
       : '按住：跟著按鍵按下和放開。切換：按一下按住，再按一下放開。滑動：從按鍵滑到藍色圓點。多功能：短按點擊，長按用鼠標選擇。');
@@ -1156,9 +1166,13 @@ function panel() {
     }
     slider(box, '按鍵大小', px, n.size * sh * 2, 30, 400, false, v => n.size = v / 2 / sh);
     if (n.type === P.MENU) {
+      segments(box, '長按操作', ['輪盤', '游標'], n.menuCursor ? 1 : 0, k => {
+        if (k && n.code && !cursorKeyOk(n.code)) { toast('游標模式請先換成左鍵和滾輪以外的按鍵'); panel(); return; }
+        n.menuCursor = k === 1; commit(); panel();
+      });
       const origin = n.menuOrigin === 'custom' ? 1 : n.menuOrigin === 'button' ? 2 : 0;
       const origins = origin === 2 ? ['畫面中央', '自訂', '跟隨按鍵'] : ['畫面中央', '自訂'];
-      segments(box, '長按選單起點', origins, origin, k => {
+      segments(box, n.menuCursor ? '長按游標起點' : '長按選單起點', origins, origin, k => {
         if (k === 1) {
           n.menuX = n.menuOrigin === 'button' ? n.x : n.menuX ?? .5;
           n.menuY = n.menuOrigin === 'button' ? n.y : n.menuY ?? .5;
@@ -1167,10 +1181,12 @@ function panel() {
         commit(); panel();
       });
       if (n.menuOrigin === 'custom') note(box, '拖動畫布上的「起」圓點調整長按起點。');
-      const maxRadius = Math.min(1000, p.screenH);
-      slider(box, '選單半徑', px, n.menuR * p.screenH, Math.min(60, maxRadius / 2), maxRadius, false, v => n.menuR = v / p.screenH);
-      slider(box, '選單靈敏度', v => v.toFixed(2), n.menuSens, .2, 5, true, v => n.menuSens = v);
-      note(box, '虛線圓是長按後手指能移動的範圍，手指不會超出這個圓。');
+      if (!n.menuCursor) {
+        const maxRadius = Math.min(1000, p.screenH);
+        slider(box, '選單半徑', px, n.menuR * p.screenH, Math.min(60, maxRadius / 2), maxRadius, false, v => n.menuR = v / p.screenH);
+        note(box, '虛線圓是長按後手指能移動的範圍，手指不會超出這個圓。');
+      }
+      slider(box, n.menuCursor ? '游標靈敏度' : '選單靈敏度', v => v.toFixed(2), n.menuSens, .2, 5, true, v => n.menuSens = v);
     }
     note(box, '大小只用來對準截圖上的按鈕，以遊戲畫面像素計算，不影響手指按下的位置。');
     slider(box, '落點隨機範圍', px, n.radius, 1, 30, false, v => n.radius = Math.round(v));

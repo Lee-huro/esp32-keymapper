@@ -42,7 +42,6 @@
 #define BAG_REPRESS_MS 600
 #define SWIPE_MS       120
 #define MENU_HOLD_MS   200      // 多功能鍵按住超過這個時間，鼠標改為拖動它的手指
-#define CURSOR_OFFSET_PX 2.f    // 游標點擊的隨機偏移半徑
 #define FIRST_TAP_SLOT 2
 
 #define JOY_SAFE_LEFT  0.028f   // 左側防誤觸安全邊距（避開 Android/iOS 系統側滑返回與遊戲助手邊緣抑制區）
@@ -91,6 +90,9 @@ void mapper_release(mapper_t *m)
     memset(m->node, 0, sizeof m->node);
     for (int i = 0; i < PROFILE_MAX_NODES; i++) m->node[i].slot = -1;
     m->cursor_active = m->cursor_on = m->suppress_left = m->cursor_gap = m->left_prev = m->menu_active = false;
+    m->cursor_menu = -1;
+    m->cursor_double_phase = 0;
+    m->cursor_double_prev = m->suppress_double = false;
     m->sprint_latched = m->shift_prev = false;
     m->joy_ta = m->joy_tb = -1;
     m->bag_look = 0;
@@ -1452,11 +1454,39 @@ static int held_menu(const mapper_t *m, const profile_t *p, const kmlink_state_t
 {
     for (int i = 0; i < p->node_count; i++) {
         const profile_node_t *n = &p->nodes[i];
-        if (n->type != NODE_MENU || m->node[i].slot < 0 || now - m->node[i].start_ms < MENU_HOLD_MS) continue;
+        if (n->type != NODE_MENU) continue;
+        if (n->flags & NF_MENU_CURSOR) {
+            if (m->cursor_enabled && m->node[i].pressed && now - m->node[i].key_ms >= MENU_HOLD_MS && mapper_code_down(in, n->code)) return i;
+            continue;
+        }
+        if (m->node[i].slot < 0 || now - m->node[i].start_ms < MENU_HOLD_MS) continue;
         if ((n->flags & (NF_MENU_CENTER | NF_MENU_CUSTOM)) && !mapper_code_down(in, n->code)) continue;
         return i;
     }
     return -1;
+}
+
+static void step_cursor_touch(mapper_t *m, bool left, bool double_tap, uint32_t now)
+{
+    touch_t *t = &m->touch[1];
+    if (double_tap && !left && !t->down && !m->cursor_double_phase) {
+        *t = (touch_t){true, m->cursor_x, m->cursor_y};
+        m->cursor_press_ms = now;
+        m->cursor_double_phase = 1;
+    }
+    if (m->cursor_double_phase) {
+        const uint8_t phase = m->cursor_double_phase;
+        if (now - m->cursor_press_ms >= (phase == 2 ? TAP_GAP_MS : MIN_TAP_MS)) {
+            t->down = phase == 2;
+            m->cursor_press_ms = now;
+            m->cursor_double_phase = phase == 3 ? 0 : phase + 1;
+        }
+    } else if (left) {
+        if (!t->down) m->cursor_press_ms = now;
+        *t = (touch_t){true, m->cursor_x, m->cursor_y};
+    } else if (now - m->cursor_press_ms >= MIN_TAP_MS) {
+        t->down = false;
+    }
 }
 
 // 鼠標拖動多功能鍵的手指，不超出設定的圓
@@ -1644,6 +1674,18 @@ static void step_nodes(mapper_t *m, const profile_t *p, const kmlink_state_t *in
             uint32_t age = now - m->node[i].start_ms;
             bool flagged = n->type == NODE_HOLD && (n->flags & NF_MASK) && !is_wheel;
 
+            if (n->type == NODE_MENU && (n->flags & NF_MENU_CURSOR)) {
+                if (pass == 0) {
+                    if (*slot >= 0 && age >= MIN_TAP_MS) lift_node(m, i);
+                } else {
+                    if (down && !m->node[i].pressed) m->node[i].key_ms = now;
+                    if (!down && m->node[i].pressed && now - m->node[i].key_ms < MENU_HOLD_MS) m->node[i].taps = 1;
+                    m->node[i].pressed = down;
+                    if (m->node[i].taps && *slot < 0 && press_node(m, p, i, now)) m->node[i].taps = 0;
+                }
+                continue;
+            }
+
             if (pass == 0) {
                 if (*slot < 0 || flagged) continue;
                 touch_t *t = &m->touch[*slot];
@@ -1739,14 +1781,24 @@ void mapper_step(mapper_t *m, const profile_t *p, const kmlink_state_t *in, uint
     m->toggle_prev = toggle;
     if (!m->game_mode) m->cursor_on = false;
     kmlink_state_t filtered = *in;
-    bool cursor = m->cursor_on && m->cursor_enabled;
+    const bool game_cursor = m->cursor_on && m->cursor_enabled;
+    const int menu = m->game_mode && !game_cursor ? held_menu(m, p, in, now) : -1;
+    const int cursor_menu = menu >= 0 && (p->nodes[menu].flags & NF_MENU_CURSOR) ? menu : -1;
+    const bool cursor = game_cursor || cursor_menu >= 0;
     bool left = (in->buttons & 1) != 0;
     if (!left) m->suppress_left = false;
-    if (cursor != m->cursor_active) {
+    if (cursor != m->cursor_active || cursor_menu != m->cursor_menu) {
         m->cursor_active = cursor;
+        m->cursor_menu = cursor_menu;
+        m->cursor_double_phase = 0;
         m->suppress_left = left && (!cursor || m->left_prev);
         bool was_down = m->touch[1].down || (p->look_mode == LOOK_RELAY && m->touch[2].down);
-        if (cursor && m->cursor_fresh) {                  // 按切換鍵叫出來時從設定的位置出現
+        if (cursor_menu >= 0) {
+            const profile_node_t *n = &p->nodes[cursor_menu];
+            m->cursor_x = n->flags & NF_MENU_CUSTOM ? frac(n->menu_x) : n->flags & NF_MENU_CENTER ? .5f : frac(n->x);
+            m->cursor_y = n->flags & NF_MENU_CUSTOM ? frac(n->menu_y) : n->flags & NF_MENU_CENTER ? .5f : frac(n->y);
+            m->cursor_seq++;
+        } else if (cursor && m->cursor_fresh) {           // 按切換鍵叫出來時從設定的位置出現
             m->cursor_fresh = false;
             m->cursor_x = frac(p->cursor_x);
             m->cursor_y = frac(p->cursor_y);
@@ -1773,6 +1825,18 @@ void mapper_step(mapper_t *m, const profile_t *p, const kmlink_state_t *in, uint
     m->left_prev = left;
     if (m->cursor_gap && now - m->cursor_change_ms >= 4) m->cursor_gap = false;
     if (cursor || m->suppress_left) filtered.buttons &= ~1;
+    const uint8_t double_code = m->cursor_double_code;
+    const bool double_held = mapper_code_down(in, double_code);
+    const bool double_available = cursor && double_code != p->toggle_code &&
+                                  (cursor_menu < 0 || double_code != p->nodes[cursor_menu].code);
+    const bool double_tap = double_available && double_held && !m->cursor_double_prev;
+    m->cursor_double_prev = double_held;
+    m->suppress_double = double_held && (m->suppress_double || double_available);
+    if (m->suppress_double) {
+        if (double_code >= CODE_MOUSE_LEFT) filtered.buttons &= ~(1u << (double_code - CODE_MOUSE_LEFT));
+        else if (double_code >= 0xE0) filtered.mods &= ~(1u << (double_code - 0xE0));
+        else for (int i = 0; i < 6; i++) if (filtered.keys[i] == double_code) filtered.keys[i] = 0;
+    }
     if (m->game_mode) in = &filtered;
 
     if (!m->game_mode) {
@@ -1784,39 +1848,23 @@ void mapper_step(mapper_t *m, const profile_t *p, const kmlink_state_t *in, uint
     m->mouse_buttons = 0;
 
     if (m->look_lifting) lift_look(m, p);                  // 上一步已送出邊界位置
-    int menu = m->cursor_active ? -1 : held_menu(m, p, in, now);
     joy_input_t key = joy_input(m, p, in);
     if ((menu >= 0) != m->menu_active) {                 // 多功能鍵長按：視角手指先抬起，鼠標改拖選單
         m->menu_active = menu >= 0;
-        if (m->menu_active) {
+        if (m->menu_active && !cursor) {
             m->touch[m->look_slot].down = false;
             if (m->relay) m->touch[m->look_slot == 1 ? 2 : 1].down = false;
             reset_look(m);
         }
     }
-    if (m->cursor_active && m->cursor_system) {
-        float cs = p->cursor_sens ? p->cursor_sens / 256.f : 1;    // iOS 絕對游標同步套用游標靈敏度與自訂起點
+    if (cursor) {
+        uint16_t sens = cursor_menu >= 0 ? p->nodes[cursor_menu].y2 : p->cursor_sens;
+        float cs = sens ? sens / 256.f : 1;
         if (p->screen_w && p->screen_h) {
             m->cursor_x = clampf(m->cursor_x + dx * cs / p->screen_w, 0, 1);
             m->cursor_y = clampf(m->cursor_y + dy * cs / p->screen_h, 0, 1);
         }
-        m->mouse_dx = dx;
-        m->mouse_dy = dy;
-        m->mouse_buttons = !m->cursor_gap && left && !m->suppress_left ? 1 : 0;
-    } else if (m->cursor_active) {
-        float cs = p->cursor_sens ? p->cursor_sens / 256.f : 1;    // 游標靈敏度
-        m->cursor_x = clampf(m->cursor_x + dx * cs / p->screen_w, 0, 1);
-        m->cursor_y = clampf(m->cursor_y + dy * cs / p->screen_h, 0, 1);
-        touch_t *t = &m->touch[1];
-        if (!m->cursor_gap && left && !m->suppress_left) {
-            if (!t->down) {
-                m->cursor_press_ms = now;
-                contact_offset(m, p, CURSOR_OFFSET_PX, &m->cursor_dx, &m->cursor_dy);
-            }
-            *t = (touch_t){true, clampf(m->cursor_x + m->cursor_dx, 0, 1), clampf(m->cursor_y + m->cursor_dy, 0, 1)};
-        } else if (now - m->cursor_press_ms >= MIN_TAP_MS) {
-            t->down = false;
-        }
+        if (!m->cursor_gap) step_cursor_touch(m, left && !m->suppress_left, double_tap, now);
     } else if (menu >= 0) {
         step_menu(m, p, menu, dx, dy);
     } else if (m->bag_look == 1 && now - m->bag_close_ms < BAG_LOOK_MS) {

@@ -57,8 +57,11 @@ typedef struct {
     bool cursor_on;                // 切換鍵按出來的游標（懸浮窗短暫失聯時保留，恢復後再顯示）
     bool cursor_fresh;             // 下次出現時回到設定的位置（只有按切換鍵叫出來時）
     bool cursor_active, suppress_left, cursor_gap, left_prev, menu_active;
-    float cursor_x, cursor_y, cursor_dx, cursor_dy;
+    float cursor_x, cursor_y;
     uint32_t cursor_change_ms, cursor_press_ms, cursor_seq;
+    int8_t cursor_menu;             // 正在顯示游標的多功能按鍵，-1 = 無
+    uint8_t cursor_double_code, cursor_double_phase;
+    bool cursor_double_prev, suppress_double;
 
     // 以下為內部狀態
     bool has_base, toggle_prev;
@@ -88,9 +91,6 @@ typedef struct {
     bool relay_moving;                     // 新指已補完接手時的位移，後續跟著舊指同步移動
     bool relay_guarded;                   // Android 輪盤移動、快速甩動或低回報率時，只交接、不同步滑動
     float relay_ax, relay_ay;              // 補償起點，指向新指還沒有跟上的那段位移的起始位置
-    // 游標用手機系統的指標（iOS：AssistiveTouch 的圓形指標）：游標期間不出觸點，
-    // 鼠標位移和左鍵改放進 mouse_dx/dy、mouse_buttons，由呼叫端當普通滑鼠送出
-    bool cursor_system;
     // 輪盤手勢模型（APP 採樣頁錄的）；NULL 或沒有推出軌跡時照舊用內建的弧線和微動。換模型後要呼叫 mapper_release
     const hand_t *hand;
     int8_t joy_ta, joy_tb;                 // 這段移動混合的兩條軌跡，-1 = 這段不用模型

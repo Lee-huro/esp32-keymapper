@@ -46,7 +46,7 @@
   function node(type, code, x, y) {
     const k = { type, code, x, y, x2: Math.min(1, F(F(x) + F(.1))), y2: y, size: SIZE, menuR: .2, menuSens: 1,
                 mode: MODE_HOLD, holdMs: 0, repeatMs: 100, radius: RADIUS, bagHold: false, stopRun: false };
-    if (type === MENU) Object.assign(k, { menuOrigin: 'center', menuX: .5, menuY: .5 });
+    if (type === MENU) Object.assign(k, { menuOrigin: 'center', menuX: .5, menuY: .5, menuCursor: false });
     return k;
   }
 
@@ -56,6 +56,7 @@
     return {
       rotation: 1, screenW: 2400, screenH: 1080,
       toggleCode: 0x35, cursorHold: false, cursorX: .5, cursorY: .5, cursorSens: 1, sprintAngle: 45, touchMs: 0,
+      cursorDoubleOn: false, cursorDoubleCode: CODES.KeyF,
       joyOn: true, lookOn: true, joyCodes: [0x1A, 0x04, 0x16, 0x07],
       joyX: .17, joyY: .72, joyR: .14, sprintOn: false, sprintReach: 2.8, sprintSize: 0, sprintToggle: false,
       joyRangeOn: false, joyRangeX: .04, joyRangeY: .38, joyRangeW: .3, joyRangeH: .58,
@@ -100,6 +101,7 @@
     if (p.joyOn) p.joyCodes.forEach((c, i) => { if (c === code) u.push(dir[i]); });
     if (p.joyOn && p.sprintOn && (code === 0xE1 || code === 0xE5)) u.push('Shift 奔跑');
     if (p.toggleCode === code) u.push(p.cursorHold ? '按住顯示游標' : '顯示／隱藏游標');
+    if (p.cursorDoubleOn && p.cursorDoubleCode === code) u.push('游標顯示時雙擊');
     for (const n of p.nodes) if (n.code === code) u.push('按鍵（' + type[n.type] + '）');
     return u;
   }
@@ -116,7 +118,7 @@
   // 寫入板子的觸發旗標，只有按住類型和背包才有
   // stopRun（按下時取消切換的奔跑）任何類型都能用
   const menuOriginFlag = k => k.type !== MENU || k.menuOrigin === 'button' ? 0 : k.menuOrigin === 'custom' ? 64 : 32;
-  const flags = k => trigger(k) | (k.stopRun ? 16 : 0) | menuOriginFlag(k);
+  const flags = k => trigger(k) | (k.stopRun ? 16 : 0) | menuOriginFlag(k) | (k.type === MENU && k.menuCursor ? 128 : 0);
   function trigger(k) {
     if (k.type === BAG) return k.bagHold ? 1 : 0;   // NF_BAG_HOLD
     if (k.type !== HOLD) return 0;
@@ -198,6 +200,7 @@
       if (k.type === MENU) {
         k.menuR = f(o + 6); k.menuSens = u16(o + 8) / 256;
         const origin = v3 ? b[o + 10] & 96 : 0;
+        k.menuCursor = v3 && !!(b[o + 10] & 128);
         k.menuOrigin = origin & 64 ? 'custom' : origin & 32 ? 'center' : 'button';
         if (k.menuOrigin === 'custom') { k.menuX = f(o + 12); k.menuY = f(o + 14); }
       } else { k.x2 = f(o + 6); k.y2 = f(o + 8); }
@@ -221,6 +224,8 @@
   function adopt(old, b) {
     const q = fromBytes(b);
     if (!q) return null;
+    q.cursorDoubleOn = !!old.cursorDoubleOn;
+    q.cursorDoubleCode = old.cursorDoubleCode || CODES.KeyF;
     if (!q.lookOn) { q.lookW = old.lookW; q.lookH = old.lookH; }
     if (!q.joyOn) q.joyCodes = old.joyCodes.slice();
     if (!q.sprintOn) q.sprintReach = old.sprintReach;

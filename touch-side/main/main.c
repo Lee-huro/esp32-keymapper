@@ -18,6 +18,7 @@
 #include "soc/rtc_cntl_reg.h"
 #include "soc/usb_serial_jtag_reg.h"
 #include "esp_timer.h"
+#include "cJSON.h"
 #include "nvs_flash.h"
 #include "applink.h"
 #include "version.h"
@@ -757,6 +758,26 @@ uint8_t config_delete(uint8_t id)
     return id;
 }
 
+static void cfg_apply_cursor_double(const uint8_t *model, size_t len)
+{
+    cJSON *root = len ? cJSON_ParseWithLength((const char *)model, len) : NULL;
+    const cJSON *binding = cJSON_GetObjectItemCaseSensitive(root, "cursorDoubleCode");
+    uint8_t code = CODE_NONE;
+    if (cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(root, "cursorDoubleOn")) && cJSON_IsNumber(binding)) {
+        int key = binding->valueint;
+        if (binding->valuedouble == key && ((key >= 4 && key <= 0xE7) ||
+            (key >= CODE_MOUSE_RIGHT && key <= CODE_MOUSE_FORWARD))) code = (uint8_t)key;
+    }
+    cJSON_Delete(root);
+    xSemaphoreTake(lock, portMAX_DELAY);
+    if (mapper.cursor_double_code != code) {
+        mapper.cursor_double_code = code;
+        mapper.cursor_double_prev = true;
+        mapper.suppress_double = false;
+    }
+    xSemaphoreGive(lock);
+}
+
 static bool cfg_apply(uint8_t id)
 {
     static uint8_t pbuf[PROFILE_MAX_LEN], hbuf[HAND_MAX_LEN];
@@ -821,6 +842,9 @@ static bool cfg_apply(uint8_t id)
     if (ok) {
         if (!cfg_read(id, 'r', &retap, &rlen)) retap = IOS_LOOK_RETAP_DEFAULT;
         app_set_retap(retap);
+        size_t len = sizeof cfg_scratch;
+        if (!cfg_read(id, 'm', cfg_scratch, &len)) len = 0;
+        cfg_apply_cursor_double(cfg_scratch, len);
     }
     cfg_loading = false;
     return ok;
@@ -878,6 +902,7 @@ uint8_t config_replace(uint8_t id, const uint8_t *draft, uint16_t draft_len, con
     if (id == cfg_active) {
         cfg_loading = true;
         app_on_set_profile(EDIT_WEB, draft, draft_len);
+        cfg_apply_cursor_double(model, model_len);
         cfg_loading = false;
     }
     return id;
@@ -893,7 +918,9 @@ uint16_t config_get_model(uint8_t id, uint8_t *out, uint16_t max)
 bool config_set_model(const uint8_t *d, uint16_t len)
 {
     if (!cfg_ready || !cfg_active || len > CONFIG_MODEL_MAX) return false;
-    return cfg_store_to(cfg_active, 'm', d, len);
+    if (!cfg_store_to(cfg_active, 'm', d, len)) return false;
+    cfg_apply_cursor_double(d, len);
+    return true;
 }
 
 // 舊版的預設位置在左上角，容易被工具列或遊戲控件擋住。只在第一次升級時把「仍然是舊預設」的位置搬到中央；
@@ -1180,7 +1207,7 @@ void app_cursor_state(uint8_t out[5])
 {
     xSemaphoreTake(lock, portMAX_DELAY);
     uint16_t x = mapper.cursor_x * 65535 + .5f, y = mapper.cursor_y * 65535 + .5f;
-    out[0] = mapper.cursor_active ? ((mapper.touch[1].down || (mapper.mouse_buttons & 1)) ? 3 : 1) : 0;
+    out[0] = mapper.cursor_active ? (mapper.touch[1].down ? 3 : 1) : 0;
     out[1] = x; out[2] = x >> 8;
     out[3] = y; out[4] = y >> 8;
     xSemaphoreGive(lock);
@@ -1388,7 +1415,6 @@ static void map_task(void *arg)
         bool pointer = usb_ios() && mapper.game_mode && mapper.cursor_active && !test_step && !probe.n;
         uint32_t cseq = mapper.cursor_seq;
         float cx = mapper.cursor_x, cy = mapper.cursor_y;
-        uint8_t mb = pointer ? mapper.mouse_buttons : 0;
         mapper.mouse_dx = mapper.mouse_dy = mapper.mouse_wheel = 0;
         uint8_t min_ms = usb_ios() ? IOS_TOUCH_MS : profile.touch_ms ? profile.touch_ms : TOUCH_MS_DEFAULT;
         if (test_step) {                         // 觸控測試：只留一根腳本手指
@@ -1400,7 +1426,7 @@ static void map_task(void *arg)
         if (probe.n) { probe_step(now, panel); min_ms = 0; }
         xSemaphoreGive(lock);
         bool sent = usb_send_touch(panel, now, min_ms);
-        if (usb_ios()) sent &= usb_send_ios_cursor(pointer, cseq, mb, cx, cy, now);
+        if (usb_ios()) sent &= usb_send_ios_cursor(pointer, cseq, 0, cx, cy, now);
         usb_phone_watch(now, !sent);
     }
 }
@@ -1438,7 +1464,6 @@ void app_main(void)
         // 遊戲若改跟最新按下的手指，這段轉動就丟了（模擬快甩只剩 52%），同步後 97%
         mapper.relay_follow = true;
         mapper.catchup_window = 3;          // 起步、換手累積的位移 3 步補完（原本 12 步，iOS 起步慢半拍）
-        mapper.cursor_system = true;        // 遊戲游標用 AssistiveTouch 的系統指標（iPhone 上沒有 APP 畫游標）
     }
     usb_init(ios, app_usb_options());
     if (usb_fresh_serial()) ESP_LOGI(TAG, "USB 序號每次插電更換，這次是 %s（重啟原因 %d）", usb_fresh_serial(), esp_reset_reason());

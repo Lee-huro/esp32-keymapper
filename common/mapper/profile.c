@@ -59,7 +59,7 @@ bool profile_parse(const uint8_t *d, size_t len, profile_t *out)
             k->flags = p[10] & (NF_MASK | NF_STOP_RUN);
             if (p[11]) k->radius = p[11];
             if (k->type == NODE_MENU) {
-                k->flags |= p[10] & (NF_MENU_CENTER | NF_MENU_CUSTOM);
+                k->flags |= p[10] & (NF_MENU_CENTER | NF_MENU_CUSTOM | NF_MENU_CURSOR);
                 if (k->flags & NF_MENU_CUSTOM) {
                     k->menu_x = u16(p + 12);
                     k->menu_y = u16(p + 14);

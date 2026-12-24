@@ -45,6 +45,7 @@ enum {
     NF_BAG_HOLD    = 1,     // 只對背包鍵：按住打開背包、放開關閉（不設 = 按一下切換）。和 NF_TAP_PRESS 同一位，依節點類型解讀
     NF_MENU_CENTER = 32,    // 多功能長按起點：畫面中央
     NF_MENU_CUSTOM = 64,    // 多功能長按起點：menu_x/menu_y。兩個旗標都沒有時沿用短按位置
+    NF_MENU_CURSOR = 128,   // 多功能長按顯示游標，由左鍵控制觸點
 };
 
 #define PROFILE_TAP_HOLD_DEFAULT 200     // 點按模式未自訂時的長按判定時間（毫秒）
