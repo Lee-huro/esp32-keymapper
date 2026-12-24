@@ -148,10 +148,6 @@ struct Slider : Widget {
         if (done) done();
     }
     void cancel() override { pressed = false; }
-    void wheel(float delta) override {
-        set(value + (delta > 0 ? 1 : -1) * std::max(1, steps / 40));
-        if (done) done();
-    }
 };
 
 Widget *make_slider(int steps, int value, std::function<void(int)> live, std::function<void()> done)
@@ -163,6 +159,14 @@ Widget *make_slider(int steps, int value, std::function<void(int)> live, std::fu
     s->live = std::move(live);
     s->done = std::move(done);
     return s;
+}
+
+void slider_set(Widget *w, int value)
+{
+    Slider *s = static_cast<Slider *>(w);
+    s->value = std::clamp(value, 0, s->steps);
+    s->shown = {s->value / (float)s->steps, 0};
+    s->stretch = 0;
 }
 
 // ================================================================ 分段選擇（glass-tabs.tsx）

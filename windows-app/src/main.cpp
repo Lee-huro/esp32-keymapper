@@ -12,6 +12,7 @@
 #include <shellapi.h>
 #include <dbt.h>
 #include <windowsx.h>
+#include <cwchar>
 #include <stdarg.h>
 
 #ifndef D3DCOMPILE_OPTIMIZATION_LEVEL3
@@ -129,6 +130,9 @@ typedef HRESULT(WINAPI *CompileFn)(LPCVOID, SIZE_T, LPCSTR, const D3D_SHADER_MAC
 
 static HWND hwnd;
 static float dp = 1;
+static bool capsule;
+static RECT capture_window;
+static const int CAPSULE_W = 196, CAPSULE_H = 44;
 static ID3D11Device *dev;
 static ID3D11DeviceContext *ctx;
 static IDXGISwapChain1 *swap;
@@ -319,6 +323,9 @@ static void fallback_lenses()
 static const wchar_t *REG_KEY = L"Software\\CHY\\KeymapperPC";
 static std::wstring cfg_port;
 static float cfg_scale = 1;
+static float cfg_look_scale = 1;
+static float default_scale = 1, default_look_scale = 1;
+static std::wstring scale_key;
 static bool cfg_block = true;
 static unsigned cfg_stop_mods = MOD_CONTROL | MOD_ALT, cfg_stop_vk = VK_F12;   // 結束（和開始）接管的組合鍵
 
@@ -329,7 +336,13 @@ static void load_settings()
     wchar_t buf[64] = {};
     DWORD size = sizeof buf - 2, v = 0, vs_ = sizeof v;
     if (!RegQueryValueExW(k, L"Port", nullptr, nullptr, (BYTE *)buf, &size)) cfg_port = buf;
+    bool have_look_scale = false;
     if (!RegQueryValueExW(k, L"Scale", nullptr, nullptr, (BYTE *)&v, &vs_)) cfg_scale = clampf(v / 1000.f, .25f, 4);
+    vs_ = sizeof v;
+    if (!RegQueryValueExW(k, L"LookScale", nullptr, nullptr, (BYTE *)&v, &vs_)) { cfg_look_scale = clampf(v / 1000.f, .25f, 4); have_look_scale = true; }
+    if (!have_look_scale) cfg_look_scale = cfg_scale;                // 舊版只有一個倍率：先沿用，避免升級即改變行為
+    default_scale = cfg_scale;
+    default_look_scale = cfg_look_scale;
     vs_ = sizeof v;
     if (!RegQueryValueExW(k, L"BlockSystem", nullptr, nullptr, (BYTE *)&v, &vs_)) cfg_block = v != 0;
     vs_ = sizeof v;
@@ -345,12 +358,29 @@ static void save_settings()
     HKEY k;
     if (RegCreateKeyExW(HKEY_CURRENT_USER, REG_KEY, 0, nullptr, 0, KEY_WRITE, nullptr, &k, nullptr)) return;
     RegSetValueExW(k, L"Port", 0, REG_SZ, (const BYTE *)cfg_port.c_str(), (DWORD)(cfg_port.size() + 1) * 2);
-    DWORD v = (DWORD)lroundf(cfg_scale * 1000);
+    DWORD v = (DWORD)lroundf(default_scale * 1000);
     RegSetValueExW(k, L"Scale", 0, REG_DWORD, (const BYTE *)&v, sizeof v);
+    v = (DWORD)lroundf(default_look_scale * 1000);
+    RegSetValueExW(k, L"LookScale", 0, REG_DWORD, (const BYTE *)&v, sizeof v);
     v = cfg_block;
     RegSetValueExW(k, L"BlockSystem", 0, REG_DWORD, (const BYTE *)&v, sizeof v);
     v = cfg_stop_mods << 16 | cfg_stop_vk;
     RegSetValueExW(k, L"StopKey", 0, REG_DWORD, (const BYTE *)&v, sizeof v);
+    RegCloseKey(k);
+}
+
+static void save_scales()
+{
+    if (scale_key.empty()) {
+        default_scale = cfg_scale;
+        default_look_scale = cfg_look_scale;
+        save_settings();
+        return;
+    }
+    HKEY k;
+    if (RegCreateKeyExW(HKEY_CURRENT_USER, REG_KEY, 0, nullptr, 0, KEY_WRITE, nullptr, &k, nullptr)) return;
+    DWORD values[] = {(DWORD)lroundf(cfg_scale * 1000), (DWORD)lroundf(cfg_look_scale * 1000)};
+    RegSetValueExW(k, scale_key.c_str(), 0, REG_BINARY, (const BYTE *)values, sizeof values);
     RegCloseKey(k);
 }
 
@@ -359,7 +389,7 @@ static void save_settings()
 static const uint32_t BLUE = 0xFF0A84FF, ORANGE = 0xFFFF9F0A, GREEN = 0xFF30D158, INDIGO = 0xFF5E5CE6, GRAY = 0xFF8E8E93;
 
 static Slide *slide;
-static Widget *port_tabs, *scale_slider, *block_switch, *mode_tabs;
+static Widget *port_tabs, *scale_slider, *look_scale_slider, *block_switch, *mode_tabs;
 // 手機系統：按下後到板子回報新模式前顯示「切換中」；10 秒還沒變就放棄（板子沒收到或存檔失敗）
 static const std::vector<std::wstring> MODE_NAMES = {L"Android", L"iPhone"};
 static int mode_pending = -1;
@@ -385,6 +415,8 @@ static int fs_last = flash::IDLE;
 static DWORD flist_tried;
 static std::vector<std::wstring> port_names;    // 分段選擇裡的串口（第 0 個是「自動」）
 static BoardStatus st;
+static unsigned cfg_pending;
+static DWORD cfg_pending_at, cfg_failed_at;
 static Spring scrolls[3];
 static float scroll_targets[3], content_hs[3];
 static Widget *active;
@@ -404,6 +436,33 @@ static std::wstring fmt(const wchar_t *f, ...)
 
 static int scale_step(float s) { return (int)lroundf(logf(s / .25f) / logf(16) * 100); }
 static float step_scale(int k) { return .25f * powf(16, k / 100.f); }
+static void kick();
+static void open_scale_edit(bool mouse, const D2D1_RECT_F &bounds);
+static void finish_scale_edit(bool save);
+
+static void load_game_scales(const BoardStatus &s)
+{
+    if (!s.board) return;
+    std::wstring key = s.cfg_id && s.board_id ? fmt(L"Scale.%012llX.%u", (unsigned long long)s.board_id, s.cfg_id) : L"";
+    if (key == scale_key) return;
+    finish_scale_edit(true);
+    if (active == scale_slider || active == look_scale_slider) {
+        save_scales();
+        ReleaseCapture();
+    }
+    scale_key = std::move(key);
+    cfg_scale = default_scale;
+    cfg_look_scale = default_look_scale;
+    DWORD values[2], size = sizeof values;
+    if (!scale_key.empty() && !RegGetValueW(HKEY_CURRENT_USER, REG_KEY, scale_key.c_str(), RRF_RT_REG_BINARY, nullptr, values, &size)
+        && size == sizeof values) {
+        cfg_scale = clampf(values[0] / 1000.f, .25f, 4);
+        cfg_look_scale = clampf(values[1] / 1000.f, .25f, 4);
+    }
+    slider_set(scale_slider, scale_step(cfg_scale));
+    slider_set(look_scale_slider, scale_step(cfg_look_scale));
+    io::set_scales(cfg_scale, cfg_look_scale);
+}
 
 static void refresh_ports()
 {
@@ -520,17 +579,69 @@ struct Tap : Widget {
                                    !filled ? g.pal.accent : enabled ? 0xFFFFFFFF : g.pal.sub, filled ? 600 : 400, CENTER);
     }
 };
-static Tap *fw_row, *about_row, *update_go, *update_web, *update_later;
+static Tap *fw_row, *about_row, *update_go, *update_web, *update_later, *game_config;
+static Tap *scale_value, *look_scale_value;
 static update::State us;
 static void update_sync();
 static void go_page(int k);
 
+static void pick_game_config()
+{
+    auto configs = st.configs;
+    if (!st.board || !configs || configs->empty()) return;
+    HMENU menu = CreatePopupMenu();
+    if (!menu) return;
+    for (const auto &c : *configs) {
+        std::wstring label;
+        for (wchar_t ch : c.name) { if (ch == L'&') label += L'&'; label += ch; }
+        AppendMenuW(menu, MF_STRING | (c.id == st.cfg_id ? MF_CHECKED : MF_UNCHECKED), c.id, label.c_str());
+    }
+    POINT p;
+    GetCursorPos(&p);
+    unsigned id = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_NONOTIFY, p.x, p.y, 0, hwnd, nullptr);
+    DestroyMenu(menu);
+    if (id && id != st.cfg_id && st.configs == configs) {
+        cfg_failed_at = 0;
+        cfg_pending = id;
+        cfg_pending_at = GetTickCount();
+        io::request_config(id);
+    }
+}
+
+static void capsule_region()
+{
+    RECT r;
+    if (!GetWindowRect(hwnd, &r)) return;
+    int w = r.right - r.left, h = r.bottom - r.top;
+    HRGN region = CreateRoundRectRgn(0, 0, w + 1, h + 1, h, h);
+    if (region && !SetWindowRgn(hwnd, region, TRUE)) DeleteObject(region);
+}
+
+static void show_capsule()
+{
+    MONITORINFO mon = {sizeof mon};
+    if (!GetWindowRect(hwnd, &capture_window) ||
+        !GetMonitorInfoW(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST), &mon)) return;
+    int w = (int)lroundf(CAPSULE_W * dp), h = (int)lroundf(CAPSULE_H * dp);
+    int edge = (int)lroundf(16 * dp);
+    capsule = true;
+    if (!SetWindowPos(hwnd, HWND_TOPMOST, mon.rcWork.right - w - edge, mon.rcWork.top + edge, w, h,
+                      SWP_NOACTIVATE | SWP_FRAMECHANGED)) {
+        capsule = false;
+        return;
+    }
+    capsule_region();
+}
+
 static void begin_capture()
 {
     if (io::capturing() || us.forced) return;
+    finish_scale_edit(true);
     if (key_recording) record_key(false);
     SetForegroundWindow(hwnd);
     GetCursorPos(&saved_cursor);
+    io::begin_capture();
+    show_capsule();
     RECT rc;
     GetClientRect(hwnd, &rc);
     POINT c = {rc.right / 2, rc.bottom / 2};
@@ -538,16 +649,24 @@ static void begin_capture()
     RECT clip = {c.x, c.y, c.x + 1, c.y + 1};
     ClipCursor(&clip);
     SetCursor(nullptr);
-    io::begin_capture();
     SetTimer(hwnd, 2, 200, nullptr);
 }
 
-static void end_capture()
+static void end_capture(bool restore_window = true)
 {
     if (!io::capturing()) return;
     io::end_capture();
     KillTimer(hwnd, 2);
     ClipCursor(nullptr);
+    if (capsule) {
+        capsule = false;
+        if (restore_window) {
+            SetWindowRgn(hwnd, nullptr, FALSE);
+            SetWindowPos(hwnd, HWND_NOTOPMOST, capture_window.left, capture_window.top,
+                         capture_window.right - capture_window.left, capture_window.bottom - capture_window.top,
+                         SWP_NOACTIVATE | SWP_FRAMECHANGED);
+        }
+    }
     SetCursorPos(saved_cursor.x, saved_cursor.y);
     if (slide->done()) slide->unlock();
     update_sync();
@@ -562,7 +681,12 @@ static void build_widgets()
     };
     slide->stop = [] { end_capture(); };
     refresh_ports();
-    scale_slider = make_slider(100, scale_step(cfg_scale), [](int k) { cfg_scale = step_scale(k); io::set_scale(cfg_scale); }, [] { save_settings(); });
+    scale_slider = make_slider(100, scale_step(cfg_scale), [](int k) { cfg_scale = step_scale(k); io::set_scale(cfg_scale); }, save_scales);
+    look_scale_slider = make_slider(100, scale_step(cfg_look_scale), [](int k) { cfg_look_scale = step_scale(k); io::set_scales(cfg_scale, cfg_look_scale); }, save_scales);
+    scale_value = new Tap;
+    scale_value->click = [] { open_scale_edit(false, scale_value->r); };
+    look_scale_value = new Tap;
+    look_scale_value->click = [] { open_scale_edit(true, look_scale_value->r); };
     block_switch = make_switch(cfg_block, [](bool v) { cfg_block = v; io::set_block_system(v); save_settings(); });
     key_row = new KeyRow;
     mode_tabs = make_tabs(MODE_NAMES, 0, [](int k) {
@@ -577,7 +701,10 @@ static void build_widgets()
     fw_row->click = [] { if (fs.state != flash::RUNNING) { fboard_b = true; tabs_set(fboard_tabs, {L"S3-B", L"S3-A"}, 0); } go_page(1); };
     about_row = new Tap;
     about_row->click = [] { if (us.available && fs.state != flash::RUNNING) go_page(2); else update::check(true); };
-    pages[0] = {slide, port_tabs, mode_tabs, scale_slider, block_switch, key_row, about_row, fw_row};
+    game_config = new Tap;
+    game_config->click = pick_game_config;
+    pages[0] = {game_config, slide, port_tabs, mode_tabs, scale_value, look_scale_value, scale_slider, look_scale_slider,
+                block_switch, key_row, about_row, fw_row};
     update_go = new Tap;
     update_go->filled = true;
     update_go->click = [] { update::download(); };
@@ -653,6 +780,28 @@ static float paint_scene(bool draw)
     bool capturing = io::capturing();
     int mouse_hz, frames;
     io::rates(&mouse_hz, &frames);
+
+    game_config->enabled = st.board && st.configs && !st.configs->empty() && !capturing;
+    game_config->r = D2D1::RectF(l, y, r, y + 48 * dp);
+    if (draw) {
+        float cy = y + 24 * dp;
+        g.fill_round(l, y, r, y + 48 * dp, 18 * dp, g.pal.card);
+        game_config->paint(g);
+        g.text(L"遊戲配置", l + 16 * dp, cy, 15, g.pal.text, 600);
+        std::wstring name = st.board ? L"等待配置清單" : L"等待板子";
+        if (st.board && !st.cfg_id) name = L"板子尚未提供配置";
+        if (st.configs) for (const auto &c : *st.configs) if (c.id == st.cfg_id) { name = c.name; break; }
+        if (cfg_pending && GetTickCount() - cfg_pending_at >= 3000) { cfg_pending = 0; cfg_failed_at = GetTickCount(); }
+        if (cfg_pending) name = L"切換中…";
+        else if (cfg_failed_at && GetTickCount() - cfg_failed_at < 4000) name = L"切換失敗，請結束編輯";
+        if (g.text_width(name, 15, 400) > r - l - 132 * dp) {
+            while (!name.empty() && g.text_width(name + L"…", 15, 400) > r - l - 132 * dp) name.pop_back();
+            name += L"…";
+        }
+        g.text(name, r - 40 * dp, cy, 15, g.pal.sub, 400, RIGHT);
+        g.icon(IC_CHEVRON, r - 20 * dp, cy, 15 * dp, g.pal.sub);
+    }
+    y += 60 * dp;
 
     // ---------------- 狀態卡片
     std::wstring title, detail;
@@ -760,17 +909,30 @@ static float paint_scene(bool draw)
     y += 44 * dp;
     t = y;
     float slider_h = scale_slider->height(g, r - l), r1 = t + 26 * dp;
-    float slider_t = t + 34 * dp, row_a = slider_t + slider_h - 6 * dp, sw_c = row_a + rowh / 2, key_c = row_a + rowh * 1.5f;
+    look_scale_slider->height(g, r - l);                 // 每個滑桿都要更新自己的縮放；否則新滑桿會用預設尺度畫出超大圓鈕
+    float slider_t = t + 34 * dp, look_row = slider_t + slider_h + 24 * dp;
+    float look_slider_t = look_row + 8 * dp, row_a = look_slider_t + slider_h - 6 * dp;
+    float sw_c = row_a + rowh / 2, key_c = row_a + rowh * 1.5f;
     float bottom = row_a + rowh * 2;
     scale_slider->r = D2D1::RectF(l + 16 * dp - 20 * dp, slider_t, r - 16 * dp + 20 * dp, slider_t + slider_h);
+    look_scale_slider->r = D2D1::RectF(l + 16 * dp - 20 * dp, look_slider_t, r - 16 * dp + 20 * dp, look_slider_t + slider_h);
+    scale_value->r = D2D1::RectF(r - 88 * dp, r1 - 15 * dp, r - 16 * dp, r1 + 15 * dp);
+    look_scale_value->r = D2D1::RectF(r - 88 * dp, look_row - 15 * dp, r - 16 * dp, look_row + 15 * dp);
     float sww = block_switch->width(g), swh = block_switch->height(g, sww);
     block_switch->r = D2D1::RectF(r - 16 * dp + 10 * dp - sww, sw_c - swh / 2, r - 16 * dp + 10 * dp, sw_c + swh / 2);
     if (draw) {
         g.fill_round(l, t, r, bottom, 26 * dp, g.pal.card);
         row_icon(l, r1, IC_CURSOR, ORANGE);
-        g.text(L"滑鼠倍率", l + 58 * dp, r1, 16, g.pal.text);
-        g.text(fmt(L"%.2f×", cfg_scale), r - 16 * dp, r1, 15, g.pal.sub, 400, RIGHT);
+        g.text(L"視角區域倍率", l + 58 * dp, r1, 16, g.pal.text);
+        g.fill_round(scale_value->r.left, scale_value->r.top, scale_value->r.right, scale_value->r.bottom, 9 * dp, g.pal.cell2);
+        g.text(fmt(L"%.2f×", cfg_scale), r - 52 * dp, r1, 15, g.pal.accent, 600, CENTER);
         scale_slider->paint(g);
+        separator(l, r, look_row - 20 * dp);
+        row_icon(l, look_row, IC_MOUSE, BLUE);
+        g.text(L"滑鼠倍率", l + 58 * dp, look_row, 16, g.pal.text);
+        g.fill_round(look_scale_value->r.left, look_scale_value->r.top, look_scale_value->r.right, look_scale_value->r.bottom, 9 * dp, g.pal.cell2);
+        g.text(fmt(L"%.2f×", cfg_look_scale), r - 52 * dp, look_row, 15, g.pal.accent, 600, CENTER);
+        look_scale_slider->paint(g);
         separator(l, r, row_a);
         row_icon(l, sw_c, IC_SHIELD, INDIGO);
         g.text(L"擋住系統按鍵", l + 58 * dp, sw_c - 9 * dp, 16, g.pal.text);
@@ -792,7 +954,7 @@ static float paint_scene(bool draw)
     }
     key_row->r = D2D1::RectF(l, row_a + rowh, r, bottom);
     y = bottom + 8 * dp;
-    std::wstring note = L"滑鼠倍率是電腦送出去的位移再乘上這個數。視角靈敏度建議在手機 APP 調，這裡維持 1.00。鍵位一樣在手機 APP 或板子的網頁上設定。";
+    std::wstring note = L"視角區域倍率用於一般遊戲視角；呼出游標或多功能按鈕後改用滑鼠倍率。兩者都是電腦送出的位移倍率，視角靈敏度仍可在手機 APP 調。鍵位在手機 APP 或板子的網頁上設定。";
     if (!vs || !ps) note += L"\n\n這台電腦編譯不了玻璃著色器，改用簡化的畫法。錯誤記錄在 %TEMP%\\keymapper-pc.log。";
     y += g.para(note, l + 20 * dp, y, r - l - 40 * dp, 13, g.pal.sub, draw);
 
@@ -863,6 +1025,62 @@ static float paint_update(bool draw)
 
 static float bar_h() { return 52 * dp; }
 static float page_ox(int p) { return roundf((p - page_pos.x) * W); }
+
+static HWND scale_edit;
+static WNDPROC scale_edit_proc;
+static bool editing_mouse_scale;
+
+static void finish_scale_edit(bool save)
+{
+    HWND edit = scale_edit;
+    if (!edit) return;
+    scale_edit = nullptr;
+    if (save) {
+        wchar_t text[24];
+        int n = GetWindowTextW(edit, text, (int)(sizeof text / sizeof text[0]));
+        std::replace(text, text + n, L',', L'.');
+        wchar_t *end;
+        float value = wcstof(text, &end);
+        if (end != text && !*end && value >= .25f && value <= 4.f) {
+            float &scale = editing_mouse_scale ? cfg_look_scale : cfg_scale;
+            scale = roundf(value * 100) / 100;
+            slider_set(editing_mouse_scale ? look_scale_slider : scale_slider, scale_step(scale));
+            io::set_scales(cfg_scale, cfg_look_scale);
+            save_scales();
+        } else MessageBeep(MB_ICONWARNING);
+    }
+    DestroyWindow(edit);
+    kick();
+}
+
+static LRESULT CALLBACK scale_edit_window(HWND h, UINT msg, WPARAM wp, LPARAM lp)
+{
+    if (msg == WM_KEYDOWN && (wp == VK_RETURN || wp == VK_ESCAPE)) {
+        finish_scale_edit(wp == VK_RETURN);
+        SetFocus(hwnd);
+        return 0;
+    }
+    if (msg == WM_KILLFOCUS && h == scale_edit) { finish_scale_edit(true); return 0; }
+    if (msg == WM_MOUSEWHEEL) { PostMessageW(hwnd, msg, wp, lp); return 0; }
+    return CallWindowProcW(scale_edit_proc, h, msg, wp, lp);
+}
+
+static void open_scale_edit(bool mouse, const D2D1_RECT_F &bounds)
+{
+    finish_scale_edit(true);
+    editing_mouse_scale = mouse;
+    scale_edit = CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", fmt(L"%.2f", mouse ? cfg_look_scale : cfg_scale).c_str(),
+                                 WS_CHILD | WS_VISIBLE | ES_CENTER | ES_AUTOHSCROLL,
+                                 (int)lroundf(bounds.left + page_ox(0)), (int)lroundf(bounds.top + bar_h() - scrolls[0].x),
+                                 (int)lroundf(bounds.right - bounds.left), (int)lroundf(bounds.bottom - bounds.top),
+                                 hwnd, nullptr, GetModuleHandleW(nullptr), nullptr);
+    if (!scale_edit) return;
+    scale_edit_proc = (WNDPROC)SetWindowLongPtrW(scale_edit, GWLP_WNDPROC, (LONG_PTR)scale_edit_window);
+    SendMessageW(scale_edit, WM_SETFONT, (WPARAM)GetStockObject(DEFAULT_GUI_FONT), TRUE);
+    SendMessageW(scale_edit, EM_SETLIMITTEXT, 12, 0);
+    SetFocus(scale_edit);
+    SendMessageW(scale_edit, EM_SETSEL, 0, -1);
+}
 static uint32_t alpha(uint32_t c, float a) { return (c & 0xFFFFFF) | (uint32_t)lroundf(((c >> 24) & 255) * sat(a)) << 24; }
 
 static int cap_at(float x, float y)
@@ -1267,10 +1485,29 @@ static bool advance()
 static bool render()
 {
     if (!swap || W <= 0 || H <= 0) return false;
-    bool moving = advance();
     g.dp = dp;
     g.pal = Palette::make(dark);
     g.begin(dc);
+    if (capsule) {
+        int mouse_hz, frames;
+        io::rates(&mouse_hz, &frames);
+        const bool connected = st.board && st.phone;
+        float cx = 24 * dp, cy = H / 2.f;
+        dc->SetTarget(back_bmp);
+        dc->BeginDraw();
+        dc->SetTransform(D2D1::Matrix3x2F::Identity());
+        g.ox = g.oy = g.clip_top = 0;
+        dc->Clear(g.brush(g.pal.card)->GetColor());
+        const auto edge = D2D1::RoundedRect(D2D1::RectF(.5f, .5f, W - .5f, H - .5f), cy, cy);
+        dc->DrawRoundedRectangle(edge, g.brush(g.pal.line));
+        g.fill_circle(cx, cy, 13 * dp, connected ? (dark ? 0xFF173652 : 0xFFE5F2FF) : g.pal.cell2);
+        g.icon(connected ? IC_CHECK : IC_MINUS, cx, cy, 15 * dp, connected ? BLUE : g.pal.ter);
+        g.text(fmt(L"%d Hz  ·  %d 幀/秒", mouse_hz, frames), 47 * dp, cy, 14, g.pal.text, 600);
+        dc->EndDraw();
+        swap->Present(1, 0);
+        return false;
+    }
+    bool moving = advance();
     dc->SetTarget(scene_bmp);
     dc->BeginDraw();
     dc->Clear(D2D1::ColorF(((g.pal.bg >> 16) & 255) / 255.f, ((g.pal.bg >> 8) & 255) / 255.f, (g.pal.bg & 255) / 255.f));
@@ -1349,6 +1586,7 @@ static LRESULT CALLBACK proc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
 {
     switch (msg) {
     case WM_SIZE:
+        finish_scale_edit(true);
         W = LOWORD(lp);
         H = HIWORD(lp);
         if (swap && W > 0 && H > 0) {
@@ -1366,7 +1604,7 @@ static LRESULT CALLBACK proc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
         return 1;
     case WM_NCCALCSIZE:                          // 整個視窗都是內容：不要 Windows 的標題列和邊框（陰影和圓角由 DWM 畫）
         if (wp) {
-            if (IsZoomed(h)) {
+            if (!capsule && IsZoomed(h)) {
                 NCCALCSIZE_PARAMS *p = (NCCALCSIZE_PARAMS *)lp;
                 int f = GetSystemMetrics(SM_CYFRAME) + GetSystemMetrics(SM_CXPADDEDBORDER);
                 InflateRect(&p->rgrc[0], -f, -f);
@@ -1375,6 +1613,7 @@ static LRESULT CALLBACK proc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
         }
         break;
     case WM_NCHITTEST: {                         // 標題列空白處可以拖；上下緣可以拉高度
+        if (capsule) return HTCLIENT;
         POINT p = {GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
         ScreenToClient(h, &p);
         float e = 6 * dp;
@@ -1391,8 +1630,8 @@ static LRESULT CALLBACK proc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
         return DefWindowProcW(h, msg, wp, -1);
     case WM_GETMINMAXINFO: {
         MINMAXINFO *m = (MINMAXINFO *)lp;
-        m->ptMinTrackSize.x = m->ptMaxTrackSize.x = (LONG)client_width();
-        m->ptMinTrackSize.y = (LONG)(360 * dp);
+        m->ptMinTrackSize.x = m->ptMaxTrackSize.x = capsule ? (LONG)lroundf(CAPSULE_W * dp) : (LONG)client_width();
+        m->ptMinTrackSize.y = capsule ? (LONG)lroundf(CAPSULE_H * dp) : (LONG)(360 * dp);
         return 0;
     }
     case WM_CLOSE:
@@ -1404,7 +1643,10 @@ static LRESULT CALLBACK proc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
     case WM_DPICHANGED: {
         dp = HIWORD(wp) / 96.f;
         RECT *r = (RECT *)lp;
-        SetWindowPos(h, nullptr, r->left, r->top, r->right - r->left, r->bottom - r->top, SWP_NOZORDER | SWP_NOACTIVATE);
+        int w = capsule ? (int)lroundf(CAPSULE_W * dp) : r->right - r->left;
+        int hgt = capsule ? (int)lroundf(CAPSULE_H * dp) : r->bottom - r->top;
+        SetWindowPos(h, nullptr, r->left, r->top, w, hgt, SWP_NOZORDER | SWP_NOACTIVATE);
+        if (capsule) capsule_region();
         kick();
         return 0;
     }
@@ -1416,6 +1658,7 @@ static LRESULT CALLBACK proc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
         break;
     case WM_LBUTTONDOWN: {
         if (io::capturing()) return 0;
+        finish_scale_edit(true);
         float x = (float)GET_X_LPARAM(lp), y = (float)GET_Y_LPARAM(lp);
         int c = cap_at(x, y);
         if (c >= 0) { caps[c].down = true; SetCapture(h); kick(); return 0; }
@@ -1466,12 +1709,9 @@ static LRESULT CALLBACK proc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
         return 0;
     case WM_MOUSEWHEEL: {
         if (io::capturing()) return 0;
-        POINT p = {GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
-        ScreenToClient(h, &p);
+        finish_scale_edit(true);
         float delta = GET_WHEEL_DELTA_WPARAM(wp) / (float)WHEEL_DELTA;
-        Widget *w = p.y >= bar_h() ? hit(pages[page], p.x - page_ox(page), p.y - bar_h() + roundf(scrolls[page].x)) : nullptr;
-        if (w && w == scale_slider) w->wheel(delta);
-        else scroll_targets[page] -= delta * 80 * dp;
+        scroll_targets[page] -= delta * 80 * dp;
         kick();
         return 0;
     }
@@ -1534,10 +1774,18 @@ static LRESULT CALLBACK proc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
         end_capture();
         kick();
         return 0;
-    case WM_IO_STATUS:
-        st = io::status();
+    case WM_IO_STATUS: {
+        BoardStatus next = io::status();
+        if (cfg_pending && next.cfg_reply != st.cfg_reply && next.cfg_result == -(int)cfg_pending) {
+            cfg_pending = 0;
+            cfg_failed_at = GetTickCount();
+        }
+        if (!next.board || next.cfg_id == cfg_pending) cfg_pending = 0;
+        load_game_scales(next);
+        st = std::move(next);
         kick();
         return 0;
+    }
     case WM_FLASH:
         flash_event();
         update_sync();
@@ -1555,7 +1803,7 @@ static LRESULT CALLBACK proc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
         if (wp == DBT_DEVNODES_CHANGED) { refresh_ports(); kick(); }
         return TRUE;
     case WM_DESTROY:
-        end_capture();
+        end_capture(false);
         PostQuitMessage(0);
         return 0;
     }
@@ -1629,7 +1877,7 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR, int show)
     build_flash();
     trace("控件就緒");
     io::set_port(cfg_port);
-    io::set_scale(cfg_scale);
+    io::set_scales(cfg_scale, cfg_look_scale);
     io::set_block_system(cfg_block);
     io::start(hwnd);
     register_hotkey();

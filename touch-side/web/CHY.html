@@ -131,6 +131,7 @@ button.row:active, label.row:active { background: var(--press); transition: none
 #dlg.show .sheet { transform: none; }
 #dlg h3 { margin: 0 0 6px; font-size: 18px; }
 #dlg p { margin: 0 0 18px; font-size: 15px; color: var(--sub); }
+#dlgName:not([hidden]), #dlgConfig:not([hidden]) { display: block; width: 100%; margin: 0 0 12px; }
 
 /* ---------- 全螢幕編輯器 ---------- */
 #ed { position: fixed; inset: 0; z-index: 50; background: #000; overflow: hidden; touch-action: none; user-select: none; -webkit-user-select: none; }
@@ -151,8 +152,12 @@ button.row:active, label.row:active { background: var(--press); transition: none
 #tools button.on { color: #6CB6FF; }
 #tools button.main { background: var(--fill); font-weight: 700; text-shadow: none; }
 #tools i.sep { width: 1px; margin: 9px 3px; background: rgba(255,255,255,.3); flex: none; }
+#toolsToggle { position: absolute; top: calc(env(safe-area-inset-top) + 12px); right: calc(env(safe-area-inset-right) + 12px); height: 36px; padding: 0 12px; font-size: 13px; }
+#ed.tools-hidden #tools { display: none; }
+#toolsToggle { display: block; z-index: 8; }
 #ed.panel #tools { opacity: 0; pointer-events: none; transform: translateX(-50%) scale(.9); }
 #ed.panel #exitBtn { opacity: 0; pointer-events: none; transform: scale(.8); }
+#ed.panel #toolsToggle { opacity: 0; pointer-events: none; }
 #exitBtn { position: absolute; top: calc(env(safe-area-inset-top) + 10px); left: calc(env(safe-area-inset-left) + 10px); width: 46px; height: 46px; display: grid; place-items: center;
            transition: transform .5s var(--spring); }
 #exitBtn:active { transform: scale(1.1); transition: transform .1s; }
@@ -190,7 +195,7 @@ button.row:active, label.row:active { background: var(--press); transition: none
   #panel, #panel.right { left: 8px; right: 8px; width: auto; top: auto; max-height: 58%; bottom: calc(env(safe-area-inset-bottom) + 8px); transform: translateY(48px) scale(.96); }
   #panel.show { transform: none; }
 }
-.ptitle { display: flex; align-items: center; position: sticky; top: -14px; margin: -14px -18px 0; padding: 14px 18px 6px; z-index: 2; }
+.ptitle { display: flex; align-items: center; gap: 8px; position: sticky; top: -14px; margin: -14px -18px 0; padding: 14px 18px 6px; z-index: 2; }
 .ptitle h2 { flex: 1; margin: 0; font-size: 20px; }
 .ptitle .btn { flex: none; height: 36px; padding: 0 16px; font-size: 15px; }
 .f { margin-top: 16px; }
@@ -248,6 +253,18 @@ button.row:active, label.row:active { background: var(--press); transition: none
     <p id="detail"></p>
     <div class="chain" id="chain"></div>
   </section>
+
+  <div class="hdr">配置</div>
+  <section class="group">
+    <div class="row col"><div class="top"><span class="tile" style="background:#30D158"><svg class="i" data-i="menu"></svg></span><span class="t">遊戲配置</span></div>
+      <select id="cfgSel" class="field-in"></select></div>
+    <div class="btns">
+      <button class="btn" id="cfgNew">新增</button>
+      <button class="btn" id="cfgRename">重命名</button>
+      <button class="btn danger" id="cfgDelete">刪除</button>
+    </div>
+  </section>
+  <p class="foot">每份配置獨立保存鍵位、按鍵大小、視角／游標／輪盤參數、輪盤軌跡、橙色菱形位置和方向。</p>
 
   <div class="hdr">鍵位</div>
   <section class="card pv">
@@ -320,12 +337,22 @@ button.row:active, label.row:active { background: var(--press); transition: none
   <div class="hdr">Wi-Fi</div>
   <section class="group">
     <div class="row"><span class="tile" style="background:#0A84FF"><svg class="i" data-i="wifi"></svg></span><span class="t">熱點</span><span class="v" id="ssid">CHY-…</span></div>
-    <div class="row col"><div class="top"><span class="tile" style="background:#8E8E93"><svg class="i" data-i="lock"></svg></span><span class="t">更改密碼<small>改了之後要用新密碼重新連線</small></span></div>
+    <div class="row col" id="homeWifi"><div class="top"><span class="tile" style="background:#30D158"><svg class="i" data-i="wifi"></svg></span><span class="t">家庭 Wi-Fi</span></div>
+      <p class="note" id="homeWifiNote" aria-live="polite">正在讀取 Wi-Fi 狀態…</p>
+      <div class="row col" id="homeWifiForm" hidden>
+        <button class="btn" id="homeScan">掃描附近的 Wi-Fi</button>
+        <select class="field-in" id="homeNetwork" aria-label="選擇 Wi-Fi" disabled></select>
+        <input class="field-in" type="password" id="homePass" placeholder="家庭 Wi-Fi 密碼" aria-label="家庭 Wi-Fi 密碼" autocomplete="off">
+        <button class="btn main" id="homeJoin" disabled>連線並保存</button>
+      </div>
+      <a class="btn" id="homeUrl" hidden></a>
+    </div>
+    <div class="row col" id="hotspotPass"><div class="top"><span class="tile" style="background:#8E8E93"><svg class="i" data-i="lock"></svg></span><span class="t">更改熱點密碼<small>改了之後要用新密碼重新連線</small></span></div>
       <input class="field-in" type="password" id="pass" placeholder="新密碼（8–63 個英文、數字或符號）" autocomplete="new-password">
       <button class="btn" id="passBtn">更改密碼</button></div>
     <button class="row danger" id="offBtn"><span class="tile" style="background:#FF453A"><svg class="i" data-i="power"></svg></span><span class="t">關閉 Wi-Fi</span></button>
   </section>
-  <p class="foot">網址 http://192.168.4.1/CHY.html。S3-B 開機時熱點是關的：按一下板上的 BOOT 鍵打開，燈會亮藍色；再按一次、按「關閉 Wi-Fi」，或 5 分鐘沒人用這個網頁就會關閉。打遊戲時熱點關著，不影響延遲。蘋果設備若連上卻打不開網頁：網址請加 http://，跳出無網路提示選「繼續使用 Wi-Fi」，並暫時關閉 VPN／加速器或行動數據。</p>
+  <p class="foot">短按 BOOT 開關 Wi-Fi。未配網或連不上路由器時，連上 CHY-xxxx 熱點並打開 http://192.168.4.1/CHY.html。平板提示熱點沒有網路時，選「繼續使用 Wi-Fi」。配網熱點閒置 5 分鐘後會關閉；家庭 Wi-Fi 保持開啟，短暫掉線時會重連。開機後長按 BOOT 5 秒可重設 Wi-Fi 設定，鍵位配置會保留。</p>
   <p class="foot" id="diag" hidden></p>
 
   <div class="hdr">備份</div>
@@ -348,11 +375,13 @@ button.row:active, label.row:active { background: var(--press); transition: none
     <button data-add="5"><svg class="i" data-i="bag"></svg>背包</button>
     <button id="joyBtn"><svg class="i" data-i="joy"></svg>輪盤</button>
     <button id="lookBtn"><svg class="i" data-i="eye"></svg>視角</button>
+    <button id="dummyBtn"><svg class="i" data-i="move"></svg>移動墊底手指</button>
     <i class="sep"></i>
     <button id="undoBtn"><svg class="i" data-i="undo"></svg>復原</button>
     <button id="testBtn"><svg class="i" data-i="hand"></svg>測試</button>
     <button class="main" id="saveBtn"><svg class="i" data-i="check"></svg>保存</button>
   </div>
+  <button class="gl" id="toolsToggle">收起工具列</button>
   <button class="gl" id="zoomChip"><svg class="i" data-i="zoom"></svg><span>1.0×</span></button>
   <section class="sheet" id="panel"></section>
   <div id="turn" hidden><div class="sheet"><div class="ph"></div><b>請把手機橫過來</b><span>截圖是橫的，橫著編輯按鍵比較大、比較好對準。</span>
@@ -363,7 +392,7 @@ button.row:active, label.row:active { background: var(--press); transition: none
 
 <div id="sync" class="sheet"><span id="syncText">鍵位還沒寫入 S3-B</span><button class="btn" id="readBtn" hidden>讀回</button><button class="btn main" id="syncBtn">寫入</button></div>
 <div id="toast" class="sheet"></div>
-<div id="dlg"><div class="sheet"><h3></h3><p></p><div class="btns"><button class="btn" id="dlgNo">取消</button><button class="btn main" id="dlgYes">確定</button></div></div></div>
+<div id="dlg"><div class="sheet"><h3></h3><select id="dlgConfig" class="field-in" aria-label="保存至配置" hidden></select><input id="dlgName" class="field-in" aria-label="配置名稱" hidden><p></p><div class="btns"><button class="btn" id="dlgNo">取消</button><button class="btn main" id="dlgYes">確定</button></div></div></div>
 
 <script src="/profile.js"></script>
 <script src="/hand.js"></script>
@@ -375,7 +404,14 @@ const JOY = 'joy', LOOK = 'look', CURSOR = 'cursor', DUMMY = 'dummy';
 let iosMode = false, dummy = null;                    // iPhone 模式的墊底手指位置（S3-B 另外存，不在鍵位裡）
 
 let rev = -1, saving = false, appChanged = false;     // S3-B 的鍵位版本；APP 在這裡有未保存修改時寫入了新鍵位
+let modelSaved = '';                                  // 最後一次從 S3-B 讀到或寫入 S3-B 的編輯器模型
 let p = P.defaults(), board = '', sel = null, shot = null, flags = -1, since = 0, test = false, capture = null;
+const shotKey = () => cfgActive ? 'shot:' + cfgActive : 'shot';
+function restoreShot() {
+  shot = null;
+  const s = localStorage.getItem(shotKey());
+  if (s) loadShot(s, false); else { draw(true); }
+}
 const hist = [];
 
 // ------------------------------------------------------------ 圖示（24 格，和 APP 同一組線條）
@@ -457,14 +493,34 @@ function el(tag, attrs, ...kids) {
   for (const c of kids) if (c != null) e.append(c);
   return e;
 }
-function ask(title, msg, ok) {                        // 霧白對話框，取代瀏覽器的 confirm
-  const d = $('#dlg');
+function ask(title, msg, ok, target) {                // 霧白對話框，取代瀏覽器的 confirm
+  const d = $('#dlg'), input = $('#dlgName'), select = $('#dlgConfig');
   d.querySelector('h3').textContent = title; d.querySelector('p').textContent = msg; $('#dlgYes').textContent = ok || '確定';
+  select.hidden = !target;
+  input.hidden = true;
+  input.value = '';
+  if (target) {
+    select.replaceChildren(...configs.map(c => el('option', { value: String(c.id), textContent: c.name })),
+      el('option', { value: '0', textContent: '另存為新配置…' }));
+    select.value = String(target);
+    select.onchange = () => {
+      input.hidden = select.value !== '0';
+      if (!input.hidden) input.focus();
+    };
+  }
   d.classList.add('show');
   return new Promise(res => {
-    const end = v => { d.classList.remove('show'); $('#dlgYes').onclick = $('#dlgNo').onclick = d.onclick = null; res(v); };
+    const end = v => {
+      const value = target ? (v ? { id: +select.value, name: input.value.trim() } : null) : v;
+      input.blur(); input.hidden = select.hidden = true;
+      d.classList.remove('show'); $('#dlgYes').onclick = $('#dlgNo').onclick = d.onclick = input.onkeydown = select.onchange = null;
+      res(value);
+    };
     $('#dlgYes').onclick = () => end(true); $('#dlgNo').onclick = () => end(false);
     d.onclick = e => { if (e.target === d) end(false); };
+    input.onkeydown = e => {
+      if (!e.isComposing && (e.key === 'Enter' || e.key === 'Escape')) { e.preventDefault(); end(e.key === 'Enter'); }
+    };
   });
 }
 function snapshot() { return JSON.stringify(p); }
@@ -479,7 +535,7 @@ function commit() {                                   // 每次改動後記一�
 const unsaved = () => hex(P.toBytes(p)) !== board;
 function dirty() {
   $('#sync').classList.toggle('show', (appChanged || unsaved()) && flags >= 0 && !(edOpen && sel));
-  $('#syncText').textContent = appChanged ? 'APP 改過 S3-B 的鍵位' : '鍵位還沒寫入 S3-B';
+  $('#syncText').textContent = cfgChanged ? '板子已切換遊戲配置' : appChanged ? 'APP 改過 S3-B 的鍵位' : '鍵位還沒寫入 S3-B';
   $('#readBtn').hidden = !appChanged;
   cursorUI();
 }
@@ -649,6 +705,11 @@ function grip(x, y) {
   ctx.fillStyle = '#fff'; ctx.beginPath(); ctx.arc(x, y, 8, 0, 7); ctx.fill();
   ctx.fillStyle = '#3291FF'; ctx.beginPath(); ctx.arc(x, y, 5, 0, 7); ctx.fill();
 }
+function endMarker(x, y, color, text) {
+  ctx.fillStyle = color + 'b3'; ctx.beginPath(); ctx.arc(x, y, 13, 0, 7); ctx.fill();
+  ctx.strokeStyle = '#fff'; ctx.lineWidth = 2; ctx.stroke();
+  label(text, x, y, 12);
+}
 // 跑步小人：身體、前臂、後臂、前腿、後腿（相對鈕半徑），和 APP 的 EditorView 相同
 const RUNNER = [[.1, -.32, -.08, .1], [.08, -.25, .34, -.08, .5, -.25], [.05, -.25, -.25, -.22, -.38, .02], [-.08, .1, .22, .2, .14, .52], [-.08, .1, -.2, .38, -.52, .42]];
 function sprintButton(x, ringTop, y, b) {
@@ -716,14 +777,15 @@ function scene() {
       const cx = X(n.x2), cy = Y(n.y2);
       ctx.strokeStyle = color + 'cc'; ctx.lineWidth = 2; ctx.setLineDash([5, 4]);
       ctx.beginPath(); ctx.moveTo(x, y); ctx.lineTo(cx, cy); ctx.stroke(); ctx.setLineDash([]);
-      ctx.fillStyle = color + 'b3'; ctx.beginPath(); ctx.arc(cx, cy, 13, 0, 7); ctx.fill();
-      ctx.strokeStyle = '#fff'; ctx.lineWidth = 2; ctx.stroke();
-      label('關', cx, cy, 12);
+      endMarker(cx, cy, color, '關');
       label('開', x, y + r + 12, 12);
     }
     if (n.type === P.MENU && (n === sel || p.nodes.length < 12)) {   // 長按後手指能拖到的範圍
+      const mx = X(n.menuOrigin === 'custom' ? n.menuX : n.menuOrigin === 'button' ? n.x : .5);
+      const my = Y(n.menuOrigin === 'custom' ? n.menuY : n.menuOrigin === 'button' ? n.y : .5);
       ctx.strokeStyle = color + '99'; ctx.lineWidth = 2; ctx.setLineDash([6, 5]);
-      ctx.beginPath(); ctx.arc(x, y, n.menuR * H, 0, 7); ctx.stroke(); ctx.setLineDash([]);
+      ctx.beginPath(); ctx.arc(mx, my, n.menuR * H, 0, 7); ctx.stroke(); ctx.setLineDash([]);
+      if (n === sel && n.menuOrigin !== 'custom') label('選單起點', mx, my - 14, 11);
     }
     lens(x, y, r, color);
     if (n === sel) { ctx.strokeStyle = '#fff'; ctx.lineWidth = 2; ctx.beginPath(); ctx.arc(x, y, r + 4, 0, 7); ctx.stroke(); }
@@ -734,6 +796,10 @@ function scene() {
       ctx.fillStyle = '#ffb867'; ctx.beginPath(); ctx.arc(x + k, y - k, 7, 0, 7); ctx.fill();
       ctx.fillStyle = '#14181d'; ctx.font = '700 11px sans-serif'; ctx.fillText('!', x + k, y - k + .5);
     }
+  }
+  for (const n of p.nodes) {
+    if (n !== sel && n.type === P.MENU && n.menuOrigin === 'custom')
+      endMarker(X(n.menuX), Y(n.menuY), COLORS[P.MENU], '起');
   }
   // 游標出現的位置：十字準星，可拖動
   const cx = X(p.cursorX), cy = Y(p.cursorY), k = 13;
@@ -751,6 +817,8 @@ function scene() {
     ctx.beginPath(); ctx.moveTo(dx, dy - 10); ctx.lineTo(dx + 10, dy); ctx.lineTo(dx, dy + 10); ctx.lineTo(dx - 10, dy); ctx.closePath(); ctx.fill(); ctx.stroke();
     label('墊底', dx, dy + 20, 11);
   }
+  if (sel?.type === P.MENU && sel.menuOrigin === 'custom')
+    endMarker(X(sel.menuX), Y(sel.menuY), COLORS[P.MENU], '起');
   ctx.globalAlpha = 1;
   if (test && ctx.canvas === cv) {                    // 測試：S3-B 正在按的位置
     for (const [x, y] of live.t) {
@@ -781,13 +849,22 @@ function hideLoupe() { loupe = null; $('#loupe').classList.remove('on'); }
 // ------------------------------------------------------------ 拖動、縮放
 function pick(x, y) {
   const near = (ax, ay, r) => Math.hypot(x - ax, y - ay) <= r;
-  for (let i = p.nodes.length - 1; i >= 0; i--) { const n = p.nodes[i]; if ((n.type === P.SWIPE || n.type === P.BAG) && near(X(n.x2), Y(n.y2), 18)) return { item: n, part: 'end', ax: X(n.x2), ay: Y(n.y2) }; }
+  const menuStart = n => n?.type === P.MENU && n.menuOrigin === 'custom' && near(X(n.menuX), Y(n.menuY), 18)
+    ? { item: n, part: 'menuStart', ax: X(n.menuX), ay: Y(n.menuY) } : null;
+  const selectedStart = menuStart(sel);              // 自訂起點在畫面中央時可能和墊底、游標重疊
+  if (selectedStart) return selectedStart;
+  // 橙色菱形是獨立的 iPhone 手指，必須比遊戲按鍵和視角框優先，否則常常拖不到。
+  if (iosMode && dummy && near(X(dummy.x), Y(dummy.y), 28)) return { item: DUMMY, ax: X(dummy.x), ay: Y(dummy.y) };
+  for (let i = p.nodes.length - 1; i >= 0; i--) {
+    const n = p.nodes[i], start = menuStart(n);
+    if (start) return start;
+    if ((n.type === P.SWIPE || n.type === P.BAG) && near(X(n.x2), Y(n.y2), 18)) return { item: n, part: 'end', ax: X(n.x2), ay: Y(n.y2) };
+  }
   if (p.lookOn && near(X(p.lookX + p.lookW), Y(p.lookY + p.lookH), 20)) return { item: LOOK, part: 'size', ax: X(p.lookX + p.lookW), ay: Y(p.lookY + p.lookH) };
   if (p.joyOn && near(X(p.joyX) + p.joyR * H, Y(p.joyY), 20)) return { item: JOY, part: 'size', ax: X(p.joyX) + p.joyR * H, ay: Y(p.joyY) };
   if (p.joyOn && p.sprintOn && near(X(p.joyX) + sprintR(), Y(P.sprintY(p)), 20)) return { item: JOY, part: 'sprintSize', ax: X(p.joyX) + sprintR(), ay: Y(P.sprintY(p)) };
   if (p.joyOn && p.sprintOn && near(X(p.joyX), Y(P.sprintY(p)), Math.max(18, sprintR()))) return { item: JOY, part: 'sprint', ax: X(p.joyX), ay: Y(P.sprintY(p)) };
   for (let i = p.nodes.length - 1; i >= 0; i--) { const n = p.nodes[i]; if (near(X(n.x), Y(n.y), Math.max(20, radius(n) + 3))) return { item: n, ax: X(n.x), ay: Y(n.y) }; }
-  if (iosMode && dummy && near(X(dummy.x), Y(dummy.y), 22)) return { item: DUMMY, ax: X(dummy.x), ay: Y(dummy.y) };
   if (near(X(p.cursorX), Y(p.cursorY), 22)) return { item: CURSOR, ax: X(p.cursorX), ay: Y(p.cursorY) };
   if (p.joyOn && near(X(p.joyX), Y(p.joyY), p.joyR * H)) return { item: JOY, ax: X(p.joyX), ay: Y(p.joyY) };
   if (p.joyOn && p.joyRangeOn) {
@@ -815,6 +892,7 @@ function moveItem(it, part, dx, dy) {
   } else if (it === CURSOR) { p.cursorX = clamp(p.cursorX + dx, 0, 1); p.cursorY = clamp(p.cursorY + dy, 0, 1); }
   else if (it === DUMMY) { dummy.x = clamp(dummy.x + dx, 0, 1); dummy.y = clamp(dummy.y + dy, 0, 1); }
   else if (part === 'end') { it.x2 = clamp(it.x2 + dx, 0, 1); it.y2 = clamp(it.y2 + dy, 0, 1); }
+  else if (part === 'menuStart') { it.menuX = clamp(it.menuX + dx, 0, 1); it.menuY = clamp(it.menuY + dy, 0, 1); }
   else { it.x = clamp(it.x + dx, 0, 1); it.y = clamp(it.y + dy, 0, 1); if (it.type === P.SWIPE) { it.x2 = clamp(it.x2 + dx, 0, 1); it.y2 = clamp(it.y2 + dy, 0, 1); } }
 }
 function endItem() {
@@ -827,7 +905,6 @@ function endItem() {
 }
 function pinchInfo() { const [a, b] = [...pts.values()]; return { d: Math.hypot(a.x - b.x, a.y - b.y), x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 }; }
 cv.addEventListener('pointerdown', e => {
-  if (!shot && !p.nodes.length) return;
   const q = local(e);
   pts.set(e.pointerId, q);
   cv.setPointerCapture(e.pointerId);
@@ -893,12 +970,14 @@ async function saveDummy() {                          // 墊底位置直接存�
 // ------------------------------------------------------------ 面板（和 APP 懸浮編輯器的面板相同）
 function select(item) {
   sel = item;
+  if (item === DUMMY) setToolsHidden(true);            // 工具列常蓋住頂端的橙色菱形
   if (capture) stopCapture();
   panel();
   draw();
 }
 function side() {                                     // 面板放在選中項目的另一側
-  const x = sel && sel.x !== undefined ? sel.x : sel === JOY ? p.joyX : sel === CURSOR ? p.cursorX : sel === DUMMY ? dummy.x : p.lookX + p.lookW / 2;
+  const x = sel?.type === P.MENU && sel.menuOrigin === 'custom' ? sel.menuX
+    : sel && sel.x !== undefined ? sel.x : sel === JOY ? p.joyX : sel === CURSOR ? p.cursorX : sel === DUMMY ? dummy.x : p.lookX + p.lookW / 2;
   $('#panel').classList.toggle('right', (OX + x * W) < vw / 2);
 }
 function field(to, name, value, input) {
@@ -952,8 +1031,10 @@ function stopCapture() {
   capture = null;
   poll();
 }
-function removeButton(to, name, run) {
-  to.append(el('button', { className: 'btn wide danger', textContent: name, on: { click: () => { run(); sel = null; commit(); panel(); toast('已移除，按「復原」可以找回'); } } }));
+function removeButton(to, name, run, compact = false) {
+  to.append(el('button', { className: compact ? 'btn danger' : 'btn wide danger', textContent: name, on: { click: () => {
+    run(); select(null); commit(); toast('已移除，按「復原」可以找回');
+  } } }));
 }
 
 // 左鍵要用來點畫面、滾輪沒有按住狀態，不能當游標鍵（和 APP 的 toggleAllowed 相同）
@@ -977,7 +1058,7 @@ function cursorUI() {
 
 const MODE_NOTES = [                                  // 和 APP 的 OverlayService 相同
   '按鍵按下時手指按住，放開就抬起。',
-  '按下先點一下，再按住到放開。適合要點兩下並按住的按鈕。',
+  '按下立即點一下。按住達到長按判定時間，放開時再點一下。',
   '按住期間一直點，放開就停。',
   '按住時不動作，放開按鍵時才點一下。',
 ];
@@ -991,7 +1072,11 @@ function panel() {
   box.dataset.sel = String(p.nodes.indexOf(sel)) + (typeof sel === 'string' ? sel : '');
   side();
   const title = sel === JOY ? '移動輪盤' : sel === LOOK ? '視角' : sel === CURSOR ? '游標' : sel === DUMMY ? '墊底手指' : '按鍵';
-  box.append(el('div', { className: 'ptitle' }, el('h2', {}, title), el('button', { className: 'btn main', textContent: '完成', on: { click: () => select(null) } })));
+  const heading = el('div', { className: 'ptitle' }, el('h2', {}, title));
+  const index = p.nodes.indexOf(sel);
+  if (index >= 0) removeButton(heading, '刪除', () => p.nodes.splice(index, 1), true);
+  heading.append(el('button', { className: 'btn main', textContent: '完成', on: { click: () => select(null) } }));
+  box.append(heading);
   const px = v => Math.round(v) + ' px';
   if (sel === JOY) {
     ['上', '左', '下', '右'].forEach((s, i) => keyField(box, s, p.joyCodes[i], c => p.joyCodes[i] = c));
@@ -1034,7 +1119,7 @@ function panel() {
     note(box, '拖到遊戲裡沒有按鈕、也不會轉視角的地方，例如截圖上空白的邊角。放在視角範圍裡，轉視角會變黏。拖完自動存到 S3-B，不用按保存。');
     segments(box, '三指防卡視角', RETAP_LABELS, retapIdx(), k => saveRetap(RETAP_MS[k]));
     note(box, RETAP_NOTE);
-    box.append(el('button', { className: 'btn wide', textContent: '放回預設上方', on: { click: () => { dummy.x = .35; dummy.y = .01; saveDummy(); draw(); } } }));
+    box.append(el('button', { className: 'btn wide', textContent: '放回畫面中央', on: { click: () => { dummy.x = .5; dummy.y = .5; saveDummy(); draw(); } } }));
   } else if (sel === CURSOR) {
     note(box, (p.cursorHold ? `按住「${P.keyName(p.toggleCode)}」顯示遊戲游標，放開就隱藏。` : `按「${P.keyName(p.toggleCode)}」顯示遊戲游標，再按一次隱藏。`)
       + (iosMode ? '游標每次都從這個十字出現，拖動十字可以改位置（iPhone 要先打開 AssistiveTouch）。'
@@ -1054,11 +1139,13 @@ function panel() {
       : '按住：跟著按鍵按下和放開。切換：按一下按住，再按一下放開。滑動：從按鍵滑到藍色圓點。多功能：短按點擊，長按用鼠標選擇。');
     if (n.type === P.BAG) segments(box, '打開方式', ['按一下切換', '按住打開'], n.bagHold ? 1 : 0, k => { n.bagHold = k === 1; commit(); panel(); });
     if (n.type === P.HOLD && n.code !== 0xF5 && n.code !== 0xF6) {
-      segments(box, '按下後', ['按住', '點後按住', '連點', '放開才點'], n.mode, k => { n.mode = k; commit(); panel(); });
+      segments(box, '按下後', ['按住', '點按／長按', '連點', '放開才點'], n.mode, k => { n.mode = k; commit(); panel(); });
       note(box, MODE_NOTES[n.mode]);
       if (n.mode === P.MODE_REPEAT)
         slider(box, '連點間隔', v => Math.round(v) + ' ms', n.repeatMs, P.REPEAT_MIN, 1000, true, v => n.repeatMs = Math.round(v));
-      if (n.mode !== P.MODE_TAP_RELEASE) {
+      if (n.mode === P.MODE_TAP_PRESS) {
+        slider(box, '長按判定時間', v => Math.round(v / 10) * 10 + ' ms', n.holdMs || P.TAP_HOLD_DEFAULT, 10, 1000, false, v => n.holdMs = Math.round(v / 10) * 10);
+      } else if (n.mode !== P.MODE_TAP_RELEASE) {
         slider(box, '按住多久才生效', v => Math.round(v / 10) * 10 + ' ms', n.holdMs, 0, 1000, false, v => n.holdMs = Math.round(v / 10) * 10);
         note(box, '按住超過這個時間才開始動作，提早放開就不算。0 = 立刻。');
       }
@@ -1069,14 +1156,25 @@ function panel() {
     }
     slider(box, '按鍵大小', px, n.size * sh * 2, 30, 400, false, v => n.size = v / 2 / sh);
     if (n.type === P.MENU) {
-      slider(box, '選單半徑', px, n.menuR * p.screenH, 60, 1000, false, v => n.menuR = v / p.screenH);
+      const origin = n.menuOrigin === 'custom' ? 1 : n.menuOrigin === 'button' ? 2 : 0;
+      const origins = origin === 2 ? ['畫面中央', '自訂', '跟隨按鍵'] : ['畫面中央', '自訂'];
+      segments(box, '長按選單起點', origins, origin, k => {
+        if (k === 1) {
+          n.menuX = n.menuOrigin === 'button' ? n.x : n.menuX ?? .5;
+          n.menuY = n.menuOrigin === 'button' ? n.y : n.menuY ?? .5;
+        }
+        n.menuOrigin = ['center', 'custom', 'button'][k];
+        commit(); panel();
+      });
+      if (n.menuOrigin === 'custom') note(box, '拖動畫布上的「起」圓點調整長按起點。');
+      const maxRadius = Math.min(1000, p.screenH);
+      slider(box, '選單半徑', px, n.menuR * p.screenH, Math.min(60, maxRadius / 2), maxRadius, false, v => n.menuR = v / p.screenH);
       slider(box, '選單靈敏度', v => v.toFixed(2), n.menuSens, .2, 5, true, v => n.menuSens = v);
       note(box, '虛線圓是長按後手指能移動的範圍，手指不會超出這個圓。');
     }
     note(box, '大小只用來對準截圖上的按鈕，以遊戲畫面像素計算，不影響手指按下的位置。');
     slider(box, '落點隨機範圍', px, n.radius, 1, 30, false, v => n.radius = Math.round(v));
     note(box, '每次按下的位置在按鍵中心這個半徑內隨機，以遊戲畫面像素計算。預設 5。');
-    removeButton(box, '刪除這個按鍵', () => p.nodes.splice(p.nodes.indexOf(n), 1));
     if (!n.code) key.click();                         // 新按鍵直接等待綁定
   }
   if (same) box.scrollTop = scroll;                   // 同一個項目重畫：捲動位置不跳
@@ -1104,6 +1202,15 @@ $$('[data-add]').forEach(b => b.onclick = () => {
 });
 $('#joyBtn').onclick = () => { if (!p.joyOn) { p.joyOn = true; commit(); } select(JOY); };
 $('#lookBtn').onclick = () => { if (!p.lookOn) { p.lookOn = true; commit(); } select(LOOK); };
+$('#dummyBtn').onclick = () => {
+  if (!iosMode || !dummy) { toast('墊底手指只適用於 iPhone 模式'); return; }
+  select(DUMMY);
+};
+function setToolsHidden(hidden) {
+  ed.classList.toggle('tools-hidden', hidden);
+  $('#toolsToggle').textContent = hidden ? '展開工具列' : '收起工具列';
+}
+$('#toolsToggle').onclick = () => setToolsHidden(!ed.classList.contains('tools-hidden'));
 function undo() {
   if (hist.length < 2) return;
   hist.pop();
@@ -1143,6 +1250,12 @@ function openEditor() {
   else if (de.webkitRequestFullscreen) de.webkitRequestFullscreen();
   from = $('#pv').getBoundingClientRect();
   edOpen = true; ed.hidden = false; zoom = 1;
+  const editorSide = p.editorSide || 'landscape-primary';
+  if (screen.orientation && screen.orientation.lock) screen.orientation.lock(editorSide).catch(() => {});
+  if (screen.orientation?.type.startsWith('landscape') && p.editorSide !== screen.orientation.type) {
+    p.editorSide = screen.orientation.type;
+    saveEditorSide();
+  }
   history.pushState({ ed: 1 }, ''); pushed = true;
   layout();
   openSp.to(1);
@@ -1165,7 +1278,15 @@ addEventListener('popstate', () => { if (hrOn) closeRec(true); else if (edOpen) 
 $('#openBtn').onclick = $('#pv').onclick = openEditor;
 $('#exitBtn').onclick = () => closeEditor();
 $('#turnBtn').onclick = () => { turnOk = true; $('#turn').hidden = true; };
-addEventListener('resize', () => { layout(); drawHand(); });
+addEventListener('resize', () => {
+  layout(); drawHand();
+});
+screen.orientation?.addEventListener('change', () => {
+  if (edOpen && screen.orientation.type.startsWith('landscape') && p.editorSide !== screen.orientation.type) {
+    p.editorSide = screen.orientation.type;
+    saveEditorSide();
+  }
+});
 document.addEventListener('fullscreenchange', () => setTimeout(layout, 50));
 
 // ------------------------------------------------------------ 截圖
@@ -1180,7 +1301,7 @@ function loadShot(url, fromFile) {
       const k = Math.min(1, 1600 / Math.max(w, h)), c = document.createElement('canvas');
       c.width = Math.round(w * k); c.height = Math.round(h * k);
       c.getContext('2d').drawImage(img, 0, 0, c.width, c.height);
-      try { localStorage.setItem('shot', c.toDataURL('image/jpeg', .82)); } catch (e) {}
+      try { localStorage.setItem(shotKey(), c.toDataURL('image/jpeg', .82)); } catch (e) {}
       toast(`截圖 ${w}×${h}，保存時會用這個尺寸`);
     }
     zoom = 1;
@@ -1199,42 +1320,212 @@ function rotation() {
 // ------------------------------------------------------------ S3-B
 async function load(quiet, initial = false) {
   try {
-    const r = await fetch('/api/profile', { cache: 'no-store' });
+    const [r, mr] = await Promise.all([
+      fetch('/api/profile', { cache: 'no-store' }),
+      fetch('/api/config/model', { cache: 'no-store' }),
+    ]);
     const b = new Uint8Array(await r.arrayBuffer());
+    let saved = null;
+    try {
+      const m = new TextDecoder().decode(new Uint8Array(await mr.arrayBuffer()));
+      if (m) { const v = JSON.parse(m); if (v && Array.isArray(v.nodes)) saved = v; }
+    } catch (e) {}
     if (r.headers.has('X-Rev')) rev = +r.headers.get('X-Rev');
-    const q = P.adopt(p, b);
+    const base = saved || p;
+    const q = P.adopt(base, b);
+    if (q && saved) q.editorSide = saved.editorSide;
     board = q ? hex(b) : '';
     appChanged = false;
     if (q) p = q;
-    else if (initial && !b.length) p.lookMode = P.defaultLook(r.headers.get('X-Look-Mode') === '1');
+    else if (!b.length) {
+      p = P.defaults();
+      p.lookMode = P.defaultLook(r.headers.get('X-Look-Mode') === '1');
+    }
     else if (!quiet) toast('S3-B 上還沒有鍵位，已放入預設按鍵');
+    modelSaved = JSON.stringify(p);
     hist.length = 0; sel = null; commit(); panel(); rotation(); layout();
     if (q && !quiet) toast('已讀取 S3-B 上的鍵位');
   } catch (e) { toast('連不到 S3-B，請確認已連上它的 Wi-Fi'); }
 }
 async function save() {
+  if (saving || cfgBusy) return;
+  saving = true;
+  let copyCreated = false;
   try {
+    await editorSideSave;
+    if (!cfgActive) await loadConfigs();
+    const current = configs.find(c => c.id === cfgActive);
+    const choice = current ? await ask('保存鍵位配置', '選擇要寫入的配置，或另存為新配置。', '確定', current.id) : null;
+    if (current && !choice) return;
     const b = P.toBytes(p);
-    saving = true;
-    const r = await (await fetch('/api/profile', { method: 'POST', body: b, headers: { 'Content-Type': 'application/octet-stream' } })).json();
-    if (r.r !== undefined) rev = r.r;
-    if (r.result === 1 || r.result === 2) { board = hex(b); appChanged = false; dirty(); toast(r.result === 1 ? '已寫入 S3-B' : '已套用，但 S3-B 存檔失敗，斷電後會丟失'); }
-    else toast('S3-B 拒絕了這份鍵位');
-  } catch (e) { toast('寫入失敗，請確認已連上 S3-B 的 Wi-Fi'); }
-  saving = false;
+    const model = JSON.stringify(p);
+    let target = choice?.id || 0;
+    const enc = new TextEncoder(), draft = enc.encode(model);
+    if (current && !target) {
+      const name = choice.name, title = enc.encode(name);
+      if (!title.length || title.length > 64) { toast('請輸入 1 到 64 位元組的配置名稱'); return; }
+      if (configs.some(c => c.name === name)) { toast('已有同名配置，請換一個名稱'); return; }
+      const body = new Uint8Array(3 + title.length + b.length + draft.length);
+      body.set([title.length, b.length & 255, b.length >> 8]);
+      body.set(title, 3); body.set(b, 3 + title.length); body.set(draft, 3 + title.length + b.length);
+      const r = await (await fetch('/api/config/create?id=' + current.id, { method: 'POST', body })).json();
+      if (!r.id) { toast('另存失敗：請確認配置未切換、未達上限，且 APP 已退出編輯'); return; }
+      copyCreated = true;
+      target = r.id;
+      configs.push({ id: r.id, name }); showConfigs();
+    } else if (target) {
+      const c = configs.find(x => x.id === target);
+      if (!c) return;
+      if (target !== current.id && !await ask('覆蓋已有配置？', '將「' + c.name + '」的鍵位、尺寸與視角設定換成目前編輯的內容。', '覆蓋')) return;
+      const body = new Uint8Array(2 + b.length + draft.length);
+      body.set([b.length & 255, b.length >> 8]); body.set(b, 2); body.set(draft, 2 + b.length);
+      const r = await homeRequest('/api/config/save?id=' + target, { method: 'POST', body });
+      if (!r.ok) { toast('保存失敗，請確認配置仍存在且 APP 已退出編輯'); return; }
+      rev = r.r;
+    } else {
+      const r = await homeRequest('/api/profile', { method: 'POST', body: b });
+      if (r.result !== 1) { toast('鍵位寫入失敗'); return; }
+      rev = r.r;
+    }
+    if (target && (target !== cfgActive || cfgChanged)) {
+      const a = await homeRequest('/api/config/select?id=' + target, { method: 'POST' });
+      if (!a.ok) { toast('已存好鍵位，可從配置清單啟用'); return; }
+      const screenshot = store.get(shotKey());
+      if (screenshot) store.set('shot:' + target, screenshot);
+      await reloadConfig();
+      return;
+    }
+    board = hex(b); modelSaved = model; appChanged = false; dirty();
+    toast(current ? '已保存「' + current.name + '」' : '已寫入 S3-B');
+  } catch (e) { toast(copyCreated ? '已另存，請重新連線確認是否已啟用' : '寫入失敗，請確認已連上 S3-B 的 Wi-Fi'); }
+  finally { saving = false; }
 }
+async function saveModel(model, id) {
+  try {
+    const r = await (await fetch('/api/config/model' + (id ? '?id=' + id : ''), {
+      method: 'POST', body: model, headers: { 'Content-Type': 'application/json' }
+    })).json();
+    if (r.ok && (!id || cfgActive === id)) modelSaved = model;
+    return !!r.ok;
+  } catch (e) { return false; }
+}
+let editorSideSave = Promise.resolve();
+function saveEditorSide() {
+  if (!modelSaved || saving || cfgBusy) return;
+  const id = cfgActive, side = p.editorSide;
+  editorSideSave = editorSideSave.then(() => {
+    if (id !== cfgActive) return;
+    const saved = JSON.parse(modelSaved);
+    saved.editorSide = side;
+    return saveModel(JSON.stringify(saved), id);
+  });
+}
+
+let configs = [], cfgActive = 0, cfgChanged = false;
+function showConfigs() {
+  const sel = $('#cfgSel');
+  sel.textContent = '';
+  for (const c of configs) {
+    const o = document.createElement('option');
+    o.value = c.id; o.textContent = c.name;
+    sel.append(o);
+  }
+  sel.value = String(cfgActive);
+  sel.disabled = !configs.length;
+  $('#cfgRename').disabled = $('#cfgDelete').disabled = !configs.length;
+  $('#cfgNew').disabled = configs.length >= 32;
+}
+async function loadConfigs() {
+  try {
+    const r = await (await fetch('/api/configs', { cache: 'no-store' })).json();
+    configs = r.items || []; cfgActive = r.active || 0;
+    showConfigs();
+    return true;
+  } catch (e) { return false; }
+}
+let cfgBusy = false;
+async function discardForConfig() {
+  if (JSON.stringify(p) === modelSaved) return true;
+  return await ask('鍵位尚未保存', '切換配置會放棄目前尚未寫入 S3-B 的鍵位或按鍵大小變更。', '放棄並繼續');
+}
+async function reloadConfig() {
+  // 換配置時把輪盤風格、APP 資訊也一起重新讀；整頁重載比只換鍵位可靠。
+  location.reload();
+}
+async function selectConfig(id) {
+  if (saving || cfgBusy || !id || (id === cfgActive && !cfgChanged)) { showConfigs(); return; }
+  if (!(await discardForConfig())) { showConfigs(); return; }
+  cfgBusy = true;
+  try {
+    const r = await (await fetch('/api/config/select?id=' + id, { method: 'POST' })).json();
+    if (!r.ok) { toast('無法切換：APP 正在編輯，或這份配置無法讀取'); showConfigs(); return; }
+    await reloadConfig();
+    toast('已切換配置');
+  } catch (e) { toast('切換配置失敗，請確認仍連著 S3-B'); showConfigs(); }
+  cfgBusy = false;
+}
+$('#cfgSel').onchange = e => selectConfig(+e.target.value);
+$('#cfgNew').onclick = async () => {
+  if (saving || cfgBusy) return;
+  if (!(await discardForConfig())) return;
+  const name = (prompt('新配置名稱', '新遊戲') || '').trim();
+  if (!name) return;
+  try {
+    const r = await (await fetch('/api/config/create', { method: 'POST', body: name })).json();
+    if (!r.id) { toast('新增失敗：名稱重複、已滿，或 APP 正在編輯'); return; }
+    cfgBusy = true;
+    const a = await (await fetch('/api/config/select?id=' + r.id, { method: 'POST' })).json();
+    cfgBusy = false;
+    if (!a.ok) { toast('已新增，但暫時無法啟用'); await loadConfigs(); return; }
+    await reloadConfig();
+    toast('已新增並切換配置');
+  } catch (e) { toast('新增配置失敗'); }
+};
+$('#cfgRename').onclick = async () => {
+  if (saving || cfgBusy) return;
+  const c = configs.find(x => x.id === cfgActive);
+  if (!c) return;
+  const name = (prompt('配置名稱', c.name) || '').trim();
+  if (!name || name === c.name) return;
+  try {
+    const r = await (await fetch('/api/config/rename?id=' + c.id, { method: 'POST', body: name })).json();
+    if (!r.ok) { toast('重命名失敗：名稱重複或太長'); return; }
+    await loadConfigs();
+  } catch (e) { toast('重命名失敗'); }
+};
+$('#cfgDelete').onclick = async () => {
+  if (saving || cfgBusy) return;
+  const c = configs.find(x => x.id === cfgActive);
+  if (!c) return;
+  const fallback = configs.length === 1 ? ' 刪除後會建立空白的預設配置。' : '';
+  if (!(await ask('刪除配置', '要刪除「' + c.name + '」嗎？鍵位、輪盤軌跡與所有參數都會一起刪除。' + fallback, '刪除'))) return;
+  cfgBusy = true;
+  try {
+    const r = await (await fetch('/api/config/delete?id=' + c.id, { method: 'POST' })).json();
+    if (!r.ok) { toast('刪除失敗，請停止編輯並重新整理配置清單'); return; }
+    store.set('shot:' + c.id, null);
+    await reloadConfig();
+    toast('已刪除配置');
+  } catch (e) { toast('刪除失敗'); }
+  finally { cfgBusy = false; }
+};
+
 let polling = false, pollTimer;
 async function poll() {
   clearTimeout(pollTimer);
   if (polling) { pollTimer = setTimeout(poll, 50); return; }
   polling = true;
   try {
-    const r = await (await fetch(`/api/poll?since=${since}&edit=${capture && !document.hidden ? 1 : 0}`, { cache: 'no-store' })).json();
+    const r = await homeRequest(`/api/poll?since=${since}&edit=${capture && !document.hidden ? 1 : 0}`, { cache: 'no-store' });
     if (flags < 0) dirty();
     since = r.s;
-    if (r.r !== undefined && rev >= 0 && r.r !== rev && !saving) {      // 別人（APP）寫入了新的鍵位
+    if (cfgActive && r.x && r.x !== cfgActive && !saving && !cfgBusy) {
+      if (JSON.stringify(p) === modelSaved) { await reloadConfig(); polling = false; return; }
+      cfgChanged = appChanged = true;
+      dirty();
+    } else if (r.r !== undefined && rev >= 0 && r.r !== rev && !saving && !cfgBusy) {      // 別人（APP）寫入了新的鍵位
       rev = r.r;
-      if (hex(P.toBytes(p)) === board) { await load(true); toast('APP 寫入了新的鍵位，已更新'); }
+      if (hex(P.toBytes(p)) === board && JSON.stringify(p) === modelSaved) { await load(true); toast('APP 寫入了新的鍵位，已更新'); }
       else { appChanged = true; dirty(); }                               // 這裡有沒保存的修改：讓使用者選
     }
     for (const [code, down] of r.k) if (down && capture) { capture.done(code); break; }
@@ -1266,7 +1557,7 @@ function status(f, d = 0, phone = 1) {
   const modeName = iosMode ? 'iPhone／iPad' : 'Android';
   $('#state').textContent = !on ? '連不到 S3-B' : edit ? '編輯中，觸控暫停' : !a ? '找不到 S3-A' : !km ? '沒偵測到鍵鼠'
     : !game ? '還沒有保存鍵位' : phone === 2 ? '手機沒有動靜' : !pOk ? '手機還沒連上 S3-B' : `映射中 · ${modeName}`;
-  detail = !on ? '連上 S3-B 的 Wi-Fi 後重新整理。'
+  detail = !on ? '正在重試連線。請確認板子 Wi-Fi 開著，並使用目前的裝置網址。'
     : !a ? '檢查兩塊板之間的連線和 S3-A 的電源。'
     : !km ? WHY[d] || WHY[0]
     : edit ? '綁定按鍵時手機上的觸控會暫停，綁好自動恢復。'
@@ -1590,6 +1881,85 @@ hc.addEventListener('pointerup', e => {
 hc.addEventListener('pointercancel', e => { if (R.cur && e.pointerId === R.pid) { R.cur = null; R.near = 0; R.switched = false; recSay('被系統手勢打斷了，再推一次', BAD); } });
 
 // ------------------------------------------------------------ 設定
+const homeNetwork = $('#homeNetwork'), homeScan = $('#homeScan'), homeJoin = $('#homeJoin');
+const homeNote = $('#homeWifiNote'), homeUrl = $('#homeUrl'), homeForm = $('#homeWifiForm');
+let homeBusy = false;
+const homeDelay = ms => new Promise(resolve => setTimeout(resolve, ms));
+async function homeRequest(path, options) {
+  const ctrl = new AbortController();
+  const timeout = setTimeout(() => ctrl.abort(), 4000);
+  try {
+    const r = await fetch(path, { ...options, signal: ctrl.signal });
+    if (!r.ok) throw Error();
+    return await r.json();
+  } finally { clearTimeout(timeout); }
+}
+async function homeStatus() {
+  return homeRequest('/api/wifi/home', { cache: 'no-store' });
+}
+function showHomeWifi(s, restoreNames = false) {
+  const connected = /^(?:\d{1,3}\.){3}\d{1,3}$/.test(s.ip || '');
+  homeForm.hidden = !s.setup || connected;
+  $('#hotspotPass').hidden = !s.setup;
+  homeUrl.hidden = !connected;
+  if (connected) {
+    homeUrl.href = 'http://' + s.ip + '/CHY.html';
+    homeUrl.textContent = homeUrl.getAttribute('href');
+  }
+  if (restoreNames && Array.isArray(s.names)) {
+    const decode = new TextDecoder();
+    homeNetwork.replaceChildren(...s.names.map(hex => {
+      const bytes = Uint8Array.from(hex.match(/../g), pair => parseInt(pair, 16));
+      return el('option', { value: hex, textContent: decode.decode(bytes) });
+    }));
+  }
+  homeNote.textContent = connected ? (s.join === 'store_failed' ? '已連上，密碼未能保存。' : '已連上家庭 Wi-Fi。')
+    + (s.setup ? '請將平板切回家庭 Wi-Fi，再打開下方網址。' : '')
+    : s.join === 'failed' ? '連不上家庭 Wi-Fi。請檢查密碼與 2.4 GHz 訊號，再試一次。'
+    : s.scan === 'failed' ? '掃描失敗，請重試。'
+    : s.scan === 'ready' && !homeNetwork.options.length ? '找不到可連線的 2.4 GHz Wi-Fi。'
+    : '選擇附近的 2.4 GHz Wi-Fi，再輸入密碼。';
+}
+function homeButtons(busy) {
+  homeBusy = homeScan.disabled = busy;
+  homeNetwork.disabled = homeJoin.disabled = busy || !homeNetwork.options.length;
+}
+async function homeAction(path, phase, body) {
+  if (homeBusy) return;
+  homeButtons(true);
+  homeNote.textContent = phase === 'scan' ? '正在掃描附近的 Wi-Fi…' : '正在連線，等待路由器分配網址…';
+  try {
+    const r = await homeRequest(path, { method: 'POST', body });
+    if (!r.ok) throw Error();
+    const deadline = Date.now() + 22000;
+    while (Date.now() < deadline) {
+      await homeDelay(500);
+      const s = await homeStatus().catch(() => null);   // 路由器和熱點不同頻道時，平板可能需要重新連上熱點
+      if (!s || !['ready', 'failed', 'store_failed'].includes(s[phase])) continue;
+      showHomeWifi(s, phase === 'scan');
+      if (phase === 'join' && s.ip) {
+        $('#homePass').value = '';
+        await ask('已取得家庭 Wi-Fi 網址', homeUrl.textContent + '。請將平板切回家庭 Wi-Fi，再開啟網址。', '確定');
+      }
+      return;
+    }
+    homeNote.textContent = '尚未讀到結果，請確認平板仍連著 CHY 熱點，重新整理此頁。';
+  } catch (e) { homeNote.textContent = '操作未成功，請確認平板仍連著 CHY 熱點再試一次。'; }
+  finally { homeButtons(false); }
+}
+homeScan.onclick = () => homeAction('/api/wifi/scan', 'scan');
+homeJoin.onclick = () => {
+  const pass = $('#homePass').value;
+  if (!homeNetwork.value || !/^[\x20-\x7e]{8,63}$/.test(pass)) { toast('請選擇 Wi-Fi 並輸入 8 到 63 個字元的密碼'); return; }
+  const name = Uint8Array.from(homeNetwork.value.match(/../g), pair => parseInt(pair, 16));
+  const password = new TextEncoder().encode(pass);
+  const body = new Uint8Array(1 + name.length + password.length);
+  body[0] = name.length; body.set(name, 1); body.set(password, 1 + name.length);
+  homeAction('/api/wifi/home', 'join', body);
+};
+homeStatus().then(s => { showHomeWifi(s, true); homeButtons(false); })
+  .catch(() => { homeNote.textContent = '目前讀不到家庭 Wi-Fi 狀態，請重新整理。'; });
+
 $('#passBtn').onclick = async () => {
   const s = $('#pass').value;
   if (!/^[\x20-\x7e]{8,63}$/.test(s)) { toast('密碼要 8 到 63 個英文、數字或符號'); return; }
@@ -1600,7 +1970,7 @@ $('#passBtn').onclick = async () => {
   } catch (e) { toast('更改失敗'); }
 };
 $('#offBtn').onclick = async () => {
-  if (!await ask('關閉 Wi-Fi？', '這個網頁會斷線。要再調整時，按一下 S3-B 的 BOOT 鍵打開熱點。', '關閉')) return;
+  if (!await ask('關閉 Wi-Fi？', '這個網頁會斷線。要再調整時，按一下 S3-B 的 BOOT 鍵打開 Wi-Fi。', '關閉')) return;
   try { await fetch('/api/wifi/off', { method: 'POST' }); } catch (e) {}
   toast('Wi-Fi 已關閉，要再調整時按一下 S3-B 的 BOOT 鍵');
 };
@@ -1615,8 +1985,7 @@ $('#bin').onchange = async e => {
   if (!q) { toast('這不是鍵位備份檔'); return; }
   p = q; sel = null; commit(); panel(); rotation(); layout(); toast('已匯入，按保存寫入 S3-B');
 };
-$('#reloadBtn').onclick = () => load(false);
-$('#readBtn').onclick = () => load(false);
+$('#reloadBtn').onclick = $('#readBtn').onclick = () => cfgChanged ? reloadConfig() : load(false);
 
 accordion($('#help'), [
   ['使用方法', '<p>1. 在遊戲裡截一張圖，按「上傳截圖」。</p><p>2. 按「全螢幕編輯」，用上面的工具列新增按鍵、輪盤和視角，拖到截圖上對應的按鈕。點一下按鍵可以改綁定的鍵和其他設定。</p><p>3. 按「保存」寫入 S3-B，馬上生效，斷電也會保留。</p>'],
@@ -1830,12 +2199,13 @@ fetch('/api/info').then(r => r.json()).then(i => {
     `，S3-A 重新開機 ${i.aboots} 次，S3-A 讀鍵鼠出錯 ${i.aerr} 次，懸浮窗心跳中斷 ${i.appgaps} 次，傳輸校驗錯誤 ${i.crc} 次。`;
   d.hidden = false;
 }).catch(() => {});
-const saved = localStorage.getItem('shot');
-if (saved) loadShot(saved, false);
-commit(); rotation(); layout(); handUI();
-load(true, true);
-loadHand();
-poll();
+loadConfigs().then(() => {
+  restoreShot();
+  commit(); rotation(); layout(); handUI();
+  load(true, true);
+  loadHand();
+  poll();
+});
 </script>
 </body>
 </html>

@@ -10,12 +10,13 @@
 #include <math.h>
 #include <algorithm>
 #include <functional>
+#include <memory>
 #include <string>
 #include <vector>
 
-#define APP_VERSION L"1.3.5"
-#define APP_BUILD 10305             // 主×10000＋次×100＋修，和伺服器 update.json 的 code、min 比
-#define NEED_FW 2026121402          // 這版程式需要的 S3-B 固件（touch-side/main/version.h 的 FW_BUILD）
+#define APP_VERSION L"1.4.3"
+#define APP_BUILD 10403             // 主×10000＋次×100＋修，和伺服器 update.json 的 code、min 比
+#define NEED_FW 2026122404          // 這版程式需要的 S3-B 固件（touch-side/main/version.h 的 FW_BUILD）
 #define APP_NOTICE L"本軟件為抖音（我是學生）閒魚（我是學生）QQ（陈皓月）開發，如果你是通過購買得來那麼恭喜妳被騙了"
 
 // 啟動和錯誤記錄，寫在 %TEMP%\keymapper-pc.log（main.cpp）
@@ -30,6 +31,7 @@ struct PortInfo {
 };
 std::vector<PortInfo> list_ports();
 
+struct GameConfig { unsigned id; std::wstring name; };
 struct BoardStatus {
     bool board = false;             // 收到板子的狀態行（新版 S3-B 韌體每 0.5 秒一行）
     bool open = false;              // 串口開著（舊版韌體沒有狀態行，但仍可送鍵鼠）
@@ -39,6 +41,11 @@ struct BoardStatus {
     unsigned flags = 0;
     int ios = -1;                   // 板子的輸出模式：0 Android、1 iPhone／iPad、-1 = 不知道（舊版韌體不回報）
     int fw = 0;                     // 板子的固件版本（年月日＋當天第幾版），0 = 舊固件不會回報
+    int mouse_mode = -1;
+    uint64_t board_id = 0;
+    unsigned cfg_id = 0, cfg_rev = 0, cfg_list_rev = 0, cfg_reply = 0;
+    int cfg_result = 0;
+    std::shared_ptr<const std::vector<GameConfig>> configs;
     std::wstring port;
 };
 
@@ -50,8 +57,10 @@ void end_capture();                 // 結束：送出「全部放開」
 bool capturing();
 void set_port(const std::wstring &p);   // L"" = 自動
 void request_mode(bool ios);        // 要板子換輸出模式（板子存好後重新開機，約 2 秒）
+void request_config(unsigned id);
 void pause(bool on);                // 燒錄時讓出串口：on = 關掉串口、不再自動連線（等到真的關掉才回來）
 void set_scale(float s);            // 滑鼠倍率
+void set_scales(float normal, float look);
 void set_block_system(bool b);      // 接管時擋住 Win 鍵、Alt+Tab
 void set_stop_key(unsigned mods, unsigned vk);   // 結束接管的組合鍵：mods 是 MOD_CONTROL／MOD_ALT／MOD_SHIFT／MOD_WIN，vk 是 VK_*
 BoardStatus status();
@@ -151,7 +160,7 @@ struct Palette {
 };
 
 enum Icon { IC_KEYBOARD, IC_CHIP, IC_PHONE, IC_PC, IC_GEAR, IC_WAVE, IC_CURSOR, IC_SHIELD, IC_LINK,
-            IC_BOLT, IC_CLOUD, IC_LAYERS, IC_MINUS, IC_CLOSE, IC_CHEVRON, IC_CHECK, IC_PLUG, IC_COUNT };
+            IC_BOLT, IC_CLOUD, IC_LAYERS, IC_MINUS, IC_CLOSE, IC_CHEVRON, IC_CHECK, IC_PLUG, IC_MOUSE, IC_COUNT };
 enum Align { LEFT, CENTER, RIGHT };
 
 struct Gfx {
@@ -214,11 +223,11 @@ struct Widget {
     virtual void move(float x, float y, long t) {}
     virtual void up(float x, float y, long t) {}
     virtual void cancel() {}
-    virtual void wheel(float delta) {}
 };
 
 Widget *make_switch(bool on, std::function<void(bool)> changed);
 Widget *make_slider(int steps, int value, std::function<void(int)> live, std::function<void()> done);
+void slider_set(Widget *w, int value);
 Widget *make_tabs(std::vector<std::wstring> names, int selected, std::function<void(int)> pick);
 void tabs_set(Widget *w, std::vector<std::wstring> names, int selected);
 

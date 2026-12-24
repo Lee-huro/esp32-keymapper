@@ -27,7 +27,7 @@ enum {
     NODE_HOLD = 1,      // 按住 = 手指按住
     NODE_TOGGLE = 2,    // 按一下按住，再按一下鬆開（例如把「長按開鏡」變成切換）
     NODE_SWIPE = 3,     // 按下時從 (x,y) 滑到 (x2,y2)
-    NODE_MENU = 4,      // 多功能：短按 = 點擊；長按後鼠標在 (x,y) 為中心的圓內拖動手指，放開選取（像 GTA 武器輪盤）
+    NODE_MENU = 4,      // 多功能：在 (x,y) 按下；長按後用滑鼠在選單起點周圍拖動，放開選取
                         // x2 = 圓的半徑（相對螢幕高度），y2 = 鼠標靈敏度（256 = 1 像素／計數）
     NODE_BAG = 5,       // 背包：第一次按下點 (x,y) 打開，再按一下點 (x2,y2) 關閉，輪流（2026-12-11 起；舊韌體不認，整份鍵位會被拒絕）
 };
@@ -36,14 +36,18 @@ enum {
 
 // 節點觸發方式（版本 3），只對 NODE_HOLD 的一般按鍵有效，滾輪和其他類型忽略
 enum {
-    NF_TAP_PRESS   = 1,     // 按下先點一下，再按住
+    NF_TAP_PRESS   = 1,     // 按下先點一下；達到 hold_ms 時間後放開才再點一下
     NF_TAP_RELEASE = 2,     // 按住時不動作，放開才點一下；和其他旗標同時設定時以這個為準
     NF_REPEAT      = 4,     // 按住期間連點，間隔 repeat_ms
-    NF_HOLD_FIRST  = 8,     // 按住 hold_ms 之後才開始動作，提早放開就什麼都不做
+    NF_HOLD_FIRST  = 8,     // 有自訂 hold_ms：點按模式為長按判定時間，其他模式為觸發前的等待
     NF_MASK        = 15,    // 以上是觸發方式
     NF_STOP_RUN    = 16,    // 任何類型都能用：手指按下時取消「按一下 Shift 切換」的奔跑（蹲、趴、開鏡會讓遊戲停跑，2026-12-14 起；舊韌體忽略）
     NF_BAG_HOLD    = 1,     // 只對背包鍵：按住打開背包、放開關閉（不設 = 按一下切換）。和 NF_TAP_PRESS 同一位，依節點類型解讀
+    NF_MENU_CENTER = 32,    // 多功能長按起點：畫面中央
+    NF_MENU_CUSTOM = 64,    // 多功能長按起點：menu_x/menu_y。兩個旗標都沒有時沿用短按位置
 };
+
+#define PROFILE_TAP_HOLD_DEFAULT 200     // 點按模式未自訂時的長按判定時間（毫秒）
 
 // 視角手指到達區域邊緣時怎麼換手
 enum {
@@ -58,6 +62,7 @@ typedef struct {
     uint8_t flags;                 // NF_*，版本 2 以前為 0
     uint8_t radius;                // 落點隨機半徑（設定畫面像素）
     uint16_t hold_ms, repeat_ms;
+    uint16_t menu_x, menu_y;        // 多功能自訂選單起點（畫面比例）
 } profile_node_t;
 
 typedef struct {

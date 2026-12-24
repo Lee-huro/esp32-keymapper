@@ -51,6 +51,25 @@ bool app_set_retap(uint8_t ms);
 void app_joy_rev(uint8_t out[2]);                                                  // [輪盤參數版本, 最後寫入者]
 void app_get_joy_cfg(uint8_t *style, uint16_t out[8]);                             // 輪盤風格與 8 項參數 [游走%, 偏角°, 不規則度%, 速度%, 斜跑±°, 延遲抬手ms, 曲線算法, 速度隨機%]
 uint8_t app_set_joy_cfg(uint8_t source, uint8_t style, const uint16_t cfg[8]);     // 回傳 1=成功 0=格式錯誤 2=已套用但存檔失敗；cfg == NULL 時套用風格預設值
+// 無線網頁的多份設定（S3-B 專用「config」NVS 分區）。所有變更都作用於目前啟用的設定。
+#define CONFIG_MAX 32
+#define CONFIG_NAME_MAX 64
+#define CONFIG_MODEL_MAX 12000
+#define CONFIG_LIST_MAX (64 + CONFIG_MAX * (6 * CONFIG_NAME_MAX + 24))
+bool config_available(void);
+uint8_t config_active_id(void);
+uint32_t config_generation(void);
+void config_lock(void);
+void config_unlock(void);
+uint16_t config_list(char *out, uint16_t max);                    // JSON：{active,items:[{id,name}]}
+uint8_t config_create(const char *name, const uint8_t *draft, uint16_t draft_len,
+                      const uint8_t *model, uint16_t model_len);
+uint8_t config_rename(uint8_t id, const char *name);
+uint8_t config_delete(uint8_t id);
+uint8_t config_activate(uint8_t id);
+uint8_t config_replace(uint8_t id, const uint8_t *draft, uint16_t draft_len, const uint8_t *model, uint16_t model_len);
+uint16_t config_get_model(uint8_t id, uint8_t *out, uint16_t max); // 0 = 沒有編輯補充資料
+bool config_set_model(const uint8_t *data, uint16_t len);
 unsigned app_usb_options(void);
 bool app_set_usb_option(unsigned option, bool on);
 

@@ -1,5 +1,17 @@
 # ESP32-S3 鍵鼠映射
 
+本分支是 S3-B 單板與 Windows 版的個人改進版，基於 [Gzzsfs/esp32-keymapper](https://github.com/Gzzsfs/esp32-keymapper) 的 [d5c0d70](https://github.com/Gzzsfs/esp32-keymapper/commit/d5c0d709bb076af1cb0524eea50e8ba8fe605b83)。以下修改於 2026-12-24 整理；原專案作者與貢獻者的授權、著作權聲明及提交歷史均已保留。
+
+## 本分支的修改
+
+- **網頁與韌體**：加入板上多遊戲配置、切換、重命名、刪除、覆蓋和另存。配置會保存尺寸、方向、視角與輪盤設定；工具列可收起，iOS 墊底手指與多功能鍵的長按起點可拖動。
+- **點按／長按**：按下立即點一次，達到可設定的長按判定時間後，放開時再點一次。預設為 200 ms。按鍵面板頂端可直接刪除鍵位。
+- **家庭 Wi-Fi**：支援掃描、配網、顯示內網網址和掉線重連。長按 BOOT 可重設 Wi-Fi 設定。
+- **Windows**：加入遊戲配置下拉框、每配置的兩組倍率以及接管狀態膠囊。倍率可拖滑桿或點右側數值輸入。
+- **本機燒錄**：提供 [Web Serial 燒錄頁](tools/webflasher/README.md)，引用 [Espressif esptool-js](https://github.com/espressif/esptool-js)。
+
+## 上游專案簡介
+
 用兩塊 ESP32-S3 開發板，讓鍵盤滑鼠操作 Android 手機上的遊戲：S3-A 讀取鍵鼠，經 UART 傳給 S3-B，由 S3-B 以 USB 觸控螢幕的身分向手機輸出觸控。手機不需要 root，APP 負責在遊戲畫面上編輯鍵位。
 
 - **接線與燒錄教學（保姆級，簡體中文）**：雙板無需電腦 https://chenhaoyue.top/archives/esp32-keymapper-guide ；單板＋Windows 電腦 https://chenhaoyue.top/archives/esp32-keymapper-single-pc
@@ -24,6 +36,8 @@ GPL-3.0，見 `LICENSE`。
 - `touch-test` 是早期測試專案，日常更新 S3-B 請使用 `touch-side`。
 
 ## 本機建置
+
+S3-B 單板／Windows 版的完整建置與燒錄步驟另見 [docs/BUILD-S3B.md](docs/BUILD-S3B.md)。
 
 從專案根目錄執行。腳本預期工具鏈放在專案內的 `.tools/`（不影響系統，也不納入 Git）：
 
@@ -241,7 +255,7 @@ Android 接上 HDMI 顯示器後，會把外接的 USB 觸控螢幕從「手機�
 
 參考 DeepSeek 整理的同類軟體做法（規格文件未收錄），檢查後只做其中三項，修正了規格裡的幾處錯誤：
 
-- **按下後的動作**（只對「按住」類型、非滾輪的按鍵）：按住／點後按住／連點／放開才點，另可設「按住多久才生效」（0–1000 ms，提早放開就不算）。韌體在 `common/mapper/mapper.c` 的 `step_flagged`。
+- **按下後的動作**（只對「按住」類型、非滾輪的按鍵）：按住／點按・長按／連點／放開才點。點按・長按的判定時間可調（預設 200 ms）；按住和連點可設定觸發等待時間。韌體在 `common/mapper/mapper.c` 的 `step_flagged`。
   - 每一下點擊至少按住 25 ms、抬起至少 20 ms，遊戲才看得到；所以連點最短 45 ms 一下（規格原本寫 1 ms，遊戲會漏掉）。
 - **落點隨機範圍**：每個按鍵可調 1–30 px（遊戲畫面像素），預設 5 px，和以前一樣。
 - **輪盤位置隨機**：給浮動輪盤的遊戲用，每次按下方向鍵時輪盤中心在虛線框內隨機，整個輪盤留在框內；框比輪盤小時固定在框的中心，按住期間不漂移。奔跑鈕的距離上限也改用這次的中心算。固定輪盤的遊戲不要開。

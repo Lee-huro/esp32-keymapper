@@ -866,12 +866,15 @@ public class OverlayService extends Service implements UsbLink.Listener {
             if (n.type == Profile.BAG)
                 ui.segments(panel, "打開方式", new String[]{"按一下切換", "按住打開"}, n.bagHold ? 1 : 0, k -> { n.bagHold = k == 1; commit(); again.run(); });
             if (n.type == Profile.HOLD && !wheel) {
-                ui.segments(panel, "按下後", new String[]{"按住", "點後按住", "連點", "放開才點"}, n.mode,
+                ui.segments(panel, "按下後", new String[]{"按住", "點按／長按", "連點", "放開才點"}, n.mode,
                         k -> { n.mode = k; commit(); again.run(); });
                 ui.note(panel, MODE_NOTES[n.mode], ui.sub);
                 if (n.mode == Profile.MODE_REPEAT)
                     ui.slider(panel, "連點間隔", "%.0f ms", n.repeatMs, Profile.REPEAT_MIN, 1000, true, v -> n.repeatMs = Math.round(v), this::commit);
-                if (n.mode != Profile.MODE_TAP_RELEASE) {
+                if (n.mode == Profile.MODE_TAP_PRESS) {
+                    ui.slider(panel, "長按判定時間", "%.0f ms", n.holdMs > 0 ? n.holdMs : Profile.TAP_HOLD_DEFAULT,
+                            10, 1000, false, v -> n.holdMs = Math.round(v / 10) * 10, this::commit);
+                } else if (n.mode != Profile.MODE_TAP_RELEASE) {
                     ui.slider(panel, "按住多久才生效", "%.0f ms", n.holdMs, 0, 1000, false, v -> n.holdMs = Math.round(v / 10) * 10, this::commit);
                     ui.note(panel, "按住超過這個時間才開始動作，提早放開就不算。0 = 立刻。", ui.sub);
                 }
@@ -932,7 +935,7 @@ public class OverlayService extends Service implements UsbLink.Listener {
 
     private static final String[] MODE_NOTES = {
         "按鍵按下時手指按住，放開就抬起。",
-        "按下先點一下，再按住到放開。適合要點兩下並按住的按鈕。",
+        "按下立即點一下。按住達到長按判定時間，放開時再點一下。",
         "按住期間一直點，放開就停。",
         "按住時不動作，放開按鍵時才點一下。",
     };

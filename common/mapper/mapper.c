@@ -1448,10 +1448,14 @@ static void step_look(mapper_t *m, const profile_t *p, joy_input_t key, int32_t 
 }
 
 // 按住超過 MENU_HOLD_MS 的多功能鍵；沒有則回傳 -1
-static int held_menu(const mapper_t *m, const profile_t *p, uint32_t now)
+static int held_menu(const mapper_t *m, const profile_t *p, const kmlink_state_t *in, uint32_t now)
 {
-    for (int i = 0; i < p->node_count; i++)
-        if (p->nodes[i].type == NODE_MENU && m->node[i].slot >= 0 && now - m->node[i].start_ms >= MENU_HOLD_MS) return i;
+    for (int i = 0; i < p->node_count; i++) {
+        const profile_node_t *n = &p->nodes[i];
+        if (n->type != NODE_MENU || m->node[i].slot < 0 || now - m->node[i].start_ms < MENU_HOLD_MS) continue;
+        if ((n->flags & (NF_MENU_CENTER | NF_MENU_CUSTOM)) && !mapper_code_down(in, n->code)) continue;
+        return i;
+    }
     return -1;
 }
 
@@ -1459,6 +1463,10 @@ static int held_menu(const mapper_t *m, const profile_t *p, uint32_t now)
 static void step_menu(mapper_t *m, const profile_t *p, int i, int32_t dx, int32_t dy)
 {
     const profile_node_t *n = &p->nodes[i];
+    if (!m->node[i].menu_started && (n->flags & (NF_MENU_CENTER | NF_MENU_CUSTOM))) {
+        m->node[i].menu_started = true;
+        return;                                             // 先回報長按起點，再套用滑鼠移動
+    }
     float s = n->y2 / 256.0f, r = frac(n->x2) * p->screen_h;
     float x = m->node[i].mx + dx * s, y = m->node[i].my + dy * s, len = hypotf(x, y);
     if (len > r && len > 0) { x *= r / len; y *= r / len; }
@@ -1504,6 +1512,7 @@ static bool press_node(mapper_t *m, const profile_t *p, int i, uint32_t now)
     m->node[i].slot = (int8_t)s;
     m->node[i].start_ms = now;
     m->node[i].latched = true;
+    m->node[i].menu_started = false;
     m->node[i].mx = m->node[i].my = 0;
     // 遊戲會因為這個鍵停止奔跑（蹲、趴、開鏡）：跟著回到走路，下一次按 Shift 就是重新奔跑。
     // 放在真的按下手指的地方：長按才生效的鍵提早放開、手指用完沒按到，都不會誤取消
@@ -1557,8 +1566,8 @@ static uint32_t repeat_down(const profile_node_t *n)
 
 // 有觸發旗標的按住鍵：
 //   NF_TAP_RELEASE  按住時不動作，放開後點一下（按住 MIN_TAP_MS）
-//   NF_HOLD_FIRST   按住 hold_ms 後才開始，之前放開就什麼都不做
-//   NF_TAP_PRESS    開始時先點一下，隔 TAP_GAP_MS 再按住到放開
+//   NF_HOLD_FIRST   普通／連點模式按住 hold_ms 後才開始
+//   NF_TAP_PRESS    按下立即點一下；長按後放開再點一下
 //   NF_REPEAT       開始後每 repeat_ms 點一下（最短 REPEAT_MIN_MS），放開就停
 // 點擊中途放開，仍按滿 MIN_TAP_MS 才抬起，遊戲才看得到
 static void step_flagged(mapper_t *m, const profile_t *p, int i, bool held, uint32_t now)
@@ -1574,10 +1583,27 @@ static void step_flagged(mapper_t *m, const profile_t *p, int i, bool held, uint
         else if (released) press_node(m, p, i, now);
         return;
     }
+    if ((f & NF_TAP_PRESS) && !(f & NF_REPEAT)) {
+        uint32_t threshold = (f & NF_HOLD_FIRST) && n->hold_ms ? n->hold_ms : PROFILE_TAP_HOLD_DEFAULT;
+        if (edge) m->node[i].key_ms = now;
+        if ((edge || (released && now - m->node[i].key_ms >= threshold)) && m->node[i].taps < UINT8_MAX)
+            m->node[i].taps++;
+        if (m->node[i].slot >= 0) {
+            if (age >= MIN_TAP_MS) {
+                lift_node(m, i);
+                m->node[i].gap_ms = now;
+                m->node[i].phase = PH_GAP;
+            }
+        } else if (m->node[i].taps && (m->node[i].phase != PH_GAP || now - m->node[i].gap_ms >= TAP_GAP_MS)
+                   && press_node(m, p, i, now)) {
+            m->node[i].taps--;
+            m->node[i].phase = PH_DOWN;
+        }
+        return;
+    }
     if (edge && m->node[i].phase == PH_IDLE) {
         m->node[i].phase = PH_WAIT;
         m->node[i].key_ms = now;
-        m->node[i].taps = 0;
     }
     switch (m->node[i].phase) {
     case PH_WAIT:
@@ -1586,12 +1612,11 @@ static void step_flagged(mapper_t *m, const profile_t *p, int i, bool held, uint
             m->node[i].phase = PH_DOWN;
         break;
     case PH_DOWN: {
-        bool tapping = (f & NF_REPEAT) || ((f & NF_TAP_PRESS) && !m->node[i].taps);
+        bool tapping = f & NF_REPEAT;
         uint32_t hold = f & NF_REPEAT ? repeat_down(n) : MIN_TAP_MS;
         if (!held || tapping) {
             if (age < (held ? hold : MIN_TAP_MS)) break;
             lift_node(m, i);
-            m->node[i].taps++;
             m->node[i].gap_ms = now;
             m->node[i].phase = held ? PH_GAP : PH_IDLE;
         }
@@ -1652,8 +1677,13 @@ static void step_nodes(mapper_t *m, const profile_t *p, const kmlink_state_t *in
                     }
                     release = age > SWIPE_MS + 10;
                 } else if (n->type == NODE_MENU) {
-                    t->x = clampf(frac(n->x) + m->node[i].dx + m->node[i].mx / p->screen_w, 0, 1);
-                    t->y = clampf(frac(n->y) + m->node[i].dy + m->node[i].my / p->screen_h, 0, 1);
+                    float x = frac(n->x) + m->node[i].dx, y = frac(n->y) + m->node[i].dy;
+                    if (m->node[i].menu_started) {
+                        x = n->flags & NF_MENU_CUSTOM ? frac(n->menu_x) : .5f;
+                        y = n->flags & NF_MENU_CUSTOM ? frac(n->menu_y) : .5f;
+                    }
+                    t->x = clampf(x + m->node[i].mx / p->screen_w, 0, 1);
+                    t->y = clampf(y + m->node[i].my / p->screen_h, 0, 1);
                     release = !down && age >= MIN_TAP_MS;
                 } else if (n->type == NODE_BAG) {
                     release = age >= MIN_TAP_MS;                      // 點一下就放，按住按鍵也不會一直按著
@@ -1754,7 +1784,7 @@ void mapper_step(mapper_t *m, const profile_t *p, const kmlink_state_t *in, uint
     m->mouse_buttons = 0;
 
     if (m->look_lifting) lift_look(m, p);                  // 上一步已送出邊界位置
-    int menu = m->cursor_active ? -1 : held_menu(m, p, now);
+    int menu = m->cursor_active ? -1 : held_menu(m, p, in, now);
     joy_input_t key = joy_input(m, p, in);
     if ((menu >= 0) != m->menu_active) {                 // 多功能鍵長按：視角手指先抬起，鼠標改拖選單
         m->menu_active = menu >= 0;

@@ -256,6 +256,7 @@ static const IconDef ICONS[IC_COUNT] = {
     {"M9.5,5.5l6.5,6.5l-6.5,6.5", false, 2.2f},
     {"M5.5,12.5l4.2,4.2l8.8,-9.4", false, 2.6f},
     {"M9,3v4.5M15,3v4.5M6.5,7.5h11v3.5a5.5,5.5 0 0 1 -11,0zM12,16.5v4.5", false, 1.8f},
+    {"M12,2.5c-4,0 -7,3 -7,7v5a7,7 0 0 0 14,0v-5c0,-4 -3,-7 -7,-7zM12,6v3.5", false, 1.8f},
 };
 
 static ID2D1PathGeometry *parse(ID2D1Factory1 *f, const char *d, bool fill)

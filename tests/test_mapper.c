@@ -643,6 +643,24 @@ int main(void)
     S.keys[0] = 0; step(1); assert(downs() == 0);
     step(2); assert(!M.menu_active);
     S.x += 30; step(10); assert(M.touch[1].down);                        // 放開後視角恢復
+    for (unsigned custom = 0; custom < 2; custom++) {
+        P.nodes[5].flags = custom ? NF_MENU_CUSTOM : NF_MENU_CENTER;
+        P.nodes[5].menu_x = F(.25f); P.nodes[5].menu_y = F(.7f);
+        const float x = custom ? .25f : .5f, y = custom ? .7f : .5f;
+        reset();
+        S.keys[0] = 0x15; step(1);
+        const int slot = M.node[5].slot;
+        assert(slot >= 0 && M.touch[slot].down);
+        assert(hypotf((M.touch[slot].x - .6f) * 2400, (M.touch[slot].y - .5f) * 1080) <= 5.01f);
+        step(199); assert(!M.menu_active);
+        step(1); assert(M.menu_active && M.touch[slot].down);
+        assert(near(M.touch[slot].x, x) && near(M.touch[slot].y, y));
+        S.x += 4000; step(1);
+        assert(fabsf((M.touch[slot].x - x) * 2400 - 108) < 1 && near(M.touch[slot].y, y));
+        S.keys[0] = 0; step(1); assert(!M.menu_active && !M.touch[slot].down);
+        S.keys[0] = 0x15; step(40);
+        assert(!M.menu_active && near(M.touch[M.node[5].slot].x, .6f));
+    }
     P.node_count = 5; S.x = S.y = 0; reset();
 
     // 觸發方式（版本 3）：第 6 個按鍵 R，統計它的手指按下次數、最短按住和最短抬起時間
@@ -656,7 +674,11 @@ int main(void)
             {NF_HOLD_FIRST, 200, 0, 100, 0, 0},                    // 沒按滿就放開：不動作
             {NF_HOLD_FIRST, 200, 0, 500, 1, 1},
             {NF_TAP_PRESS, 0, 0, 500, 2, 2},
-            {NF_TAP_PRESS, 0, 0, 10, 1, 1},                        // 點擊中途放開：只點一下
+            {NF_TAP_PRESS, 0, 0, 10, 1, 1},
+            {NF_TAP_PRESS, 0, 0, PROFILE_TAP_HOLD_DEFAULT - 1, 1, 1},
+            {NF_TAP_PRESS, 0, 0, PROFILE_TAP_HOLD_DEFAULT, 2, 2},
+            {NF_TAP_PRESS | NF_HOLD_FIRST, 320, 0, 319, 1, 1},
+            {NF_TAP_PRESS | NF_HOLD_FIRST, 320, 0, 320, 2, 2},
             {NF_REPEAT, 0, 100, 1000, 10, 11},
             {NF_REPEAT, 0, 10, 1000, 22, 23},                      // 太快：最短 45 ms 一下
             {NF_REPEAT | NF_HOLD_FIRST, 300, 100, 1000, 7, 8},
@@ -677,6 +699,7 @@ int main(void)
                 run++;
                 if (d && !was) { edges++; ever = true; if (first < 0) first = t; }
                 if (cases[c].flags & NF_TAP_RELEASE && t < cases[c].press_ms) assert(!d);   // 按住期間完全不動作
+                if ((cases[c].flags & NF_TAP_PRESS) && t < cases[c].press_ms) assert(edges == 1);
                 was = d;
             }
             assert(!was && downs() == 0);
@@ -685,6 +708,7 @@ int main(void)
             if (edges > 1) assert(min_up >= 20);
             if (cases[c].flags == NF_HOLD_FIRST && edges) assert(first == 200);
             if (cases[c].flags & NF_TAP_RELEASE) assert(first == cases[c].press_ms);
+            if (cases[c].flags & NF_TAP_PRESS) assert(first == 0);
         }
         // 滾輪不套用觸發方式
         P.nodes[5] = (profile_node_t){NODE_HOLD, CODE_WHEEL_DOWN, F(.6), F(.5), 0, 0, NF_TAP_RELEASE, 0, 0, 0};

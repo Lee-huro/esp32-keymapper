@@ -2,6 +2,7 @@
 // 接線：B GPIO18(RX) <- A GPIO17(TX)，B GPIO17(TX) -> A GPIO18(RX)，GND 相連
 // COM 口（2 Mbps）也接受同樣的 kmlink 幀：Windows 版從這裡送鍵鼠，不用 S3-A。S3-A 在線時優先。
 #include <stdio.h>
+#include <stdatomic.h>
 #include <stdlib.h>
 #include <string.h>
 #include "freertos/FreeRTOS.h"
@@ -10,6 +11,7 @@
 #include "map_schedule.h"
 #include "driver/uart.h"
 #include "esp_log.h"
+#include "esp_mac.h"
 #include "esp_random.h"
 #include "esp_system.h"
 #include "hal/usb_wrap_ll.h"
@@ -61,7 +63,25 @@ static bool edit_mode;
 static uint8_t edit_src;                    // EDIT_APP | EDIT_WEB
 static uint32_t web_edit_ms;                // 網頁最後一次要求保持編輯的時間
 static volatile bool link_up;
+static volatile uint8_t pc_mouse_mode;
 static volatile uint8_t link_flags, link_diag;
+static bool cfg_ready;
+static bool cfg_loading;
+static volatile uint8_t cfg_active;
+static volatile uint32_t cfg_generation;
+static SemaphoreHandle_t cfg_mutex;
+static bool cfg_partition;
+static uint8_t cfg_scratch[CONFIG_MODEL_MAX];
+static const char cfg_data_types[] = {'p', 'h', 'j', 'd', 'm', 'r'};
+static atomic_uint pc_want_cfg;
+static atomic_bool pc_want_cfg_list;
+static bool cfg_store_live_profile(const uint8_t *d, uint16_t len);
+static void cfg_store_live_hand(const uint8_t *d, uint16_t len);
+static void cfg_store_live_joy(const uint8_t *d, uint16_t len);
+static void cfg_store_live_dummy(uint32_t v);
+static void cfg_store_live_retap(uint8_t ms);
+static void config_boot(void);
+static void cfg_center_old_dummy(void);
 
 static uint32_t now_ms(void) { return (uint32_t)(esp_timer_get_time() / 1000); }
 
@@ -95,6 +115,7 @@ uint8_t app_on_set_profile(uint8_t source, const uint8_t *d, uint16_t len)
         if (err == ESP_OK) err = nvs_commit(h);
         nvs_close(h);
     }
+    if (err == ESP_OK && !cfg_loading && !cfg_store_live_profile(d, len)) err = ESP_FAIL;
     ESP_LOGI(TAG, "%s寫入鍵位：%u 個按鍵，存檔 %s", source == EDIT_WEB ? "網頁" : "APP ", profile.node_count, esp_err_to_name(err));
     return err == ESP_OK ? 1 : 2;
 }
@@ -126,6 +147,7 @@ uint8_t app_on_set_hand(uint8_t source, const uint8_t *d, uint16_t len)
         if (err == ESP_OK) err = nvs_commit(h);
         nvs_close(h);
     }
+    if (err == ESP_OK && !cfg_loading) cfg_store_live_hand(d, len);
     ESP_LOGI(TAG, "%s寫入輪盤軌跡：%u 條推出、%u 條轉向，存檔 %s", source == EDIT_WEB ? "網頁" : "APP ", hand.n_push, hand.n_turn, esp_err_to_name(err));
     return err == ESP_OK ? 1 : 2;
 }
@@ -240,6 +262,7 @@ uint8_t app_set_joy_cfg(uint8_t source, uint8_t style, const uint16_t cfg[8])
         if (err == ESP_OK) err = nvs_commit(h);
         nvs_close(h);
     }
+    if (err == ESP_OK && !cfg_loading) cfg_store_live_joy(blob, sizeof blob);
     ESP_LOGI(TAG, "%s寫入輪盤設定 風格=%u 曲線=%u 游走=%u 偏角=%u 不規則=%u 速度=%u 變速=%u 斜跑=%u 延遲抬手=%ums，存檔 %s",
              source == EDIT_WEB ? "網頁" : "APP ", style, tn.curve_algo, tn.roam_pct, tn.angle_deg, tn.arc_pct, tn.speed_pct, tn.speed_var, tn.sprint_jitter, tn.hold_ms, esp_err_to_name(err));
     return err == ESP_OK ? 1 : 2;
@@ -411,6 +434,12 @@ static void cmd_feed(cmd_rx_t *c, uint8_t b)
         c->buf[c->len] = 0;
         if (!strcmp(c->buf, "#KMSET ios=0")) app_request_mode(false);
         else if (!strcmp(c->buf, "#KMSET ios=1")) app_request_mode(true);
+        else if (!strcmp(c->buf, "#KMCFG")) atomic_store(&pc_want_cfg_list, true);
+        else if (!strncmp(c->buf, "#KMCFG ", 7)) {
+            char *end;
+            unsigned long id = strtoul(c->buf + 7, &end, 10);
+            if (!*end && id > 0 && id <= UINT8_MAX) atomic_store(&pc_want_cfg, id);
+        }
         else if (!strncmp(c->buf, "#KMTEST ", 8)) {
             int step = atoi(c->buf + 8);
             if (step >= 1 && step <= 50) { test_start = now_ms(); test_step = step; printf("#KMTEST 開始，每 %d ms 更新一次\n", step); }
@@ -426,8 +455,12 @@ static void cmd_feed(cmd_rx_t *c, uint8_t b)
 }
 
 // iOS 墊底手指的位置（遊戲畫面比例，和鍵位同一個座標），存在 NVS "usb"/"dummy"（x 高 16 位、y 低 16 位）。
-// 網頁上拖動「墊底」標記設定；預設遊戲畫面左半部上方空白邊緣（避開 0.50 左右半屏視角分界線、左上隊友欄與頂部中間通知中心）
-static volatile uint16_t dummy_gx = 22938, dummy_gy = 655;
+// 網頁上拖動「墊底」標記設定；預設放在畫面中央，避開工具列和四角控件，打開編輯器就能直接拖。
+#define DUMMY_DEFAULT_X 32768
+#define DUMMY_DEFAULT_Y 32768
+#define DUMMY_OLD_X 22938
+#define DUMMY_OLD_Y 655
+static volatile uint16_t dummy_gx = DUMMY_DEFAULT_X, dummy_gy = DUMMY_DEFAULT_Y;
 // iOS 開縮放三指防卡視角抬手檔位（0 關閉／12／18／28／45 ms，預設 0 關閉），存在 NVS "usb"/"retap"
 static volatile uint8_t ios_retap_ms = IOS_LOOK_RETAP_DEFAULT;
 
@@ -458,6 +491,7 @@ bool app_set_retap(uint8_t ms)
         nvs_close(h);
     }
     ESP_LOGI(TAG, "iOS 三指防卡視角檔位 %u ms，存檔 %s", ms, esp_err_to_name(err));
+    if (err == ESP_OK && !cfg_loading) cfg_store_live_retap(ms);
     return err == ESP_OK;
 }
 
@@ -472,8 +506,570 @@ bool app_set_dummy(uint16_t x, uint16_t y)
         if (err == ESP_OK) err = nvs_commit(h);
         nvs_close(h);
     }
+    if (err == ESP_OK && !cfg_loading) cfg_store_live_dummy((uint32_t)x << 16 | y);
     ESP_LOGI(TAG, "墊底手指位置 %.3f, %.3f，存檔 %s", x / 65535.f, y / 65535.f, esp_err_to_name(err));
     return err == ESP_OK;
+}
+
+// ---------------------------------------------------------------- 多份設定
+// 每份設定拆成幾個 NVS 項目，內容都在「config」分區。舊 keymap 分區仍是目前設定的鏡像，
+// 所以降級或只刷 app、還沒寫入新分區表時仍可運作。網頁的完整模型另存成 JSON，韌體不解析。
+
+static bool cfg_open(nvs_handle_t *h, nvs_open_mode_t mode)
+{
+    return (cfg_partition ? nvs_open_from_partition("config", "cfg", mode, h) : nvs_open("cfg", mode, h)) == ESP_OK;
+}
+
+static void cfg_key(char out[8], char type, uint8_t id) { snprintf(out, 8, "%c%u", type, id); }
+
+static bool cfg_store_to(uint8_t id, char type, const void *d, size_t len)
+{
+    nvs_handle_t h;
+    if (!cfg_open(&h, NVS_READWRITE)) return false;
+    char k[8];
+    cfg_key(k, type, id);
+    esp_err_t err = nvs_set_blob(h, k, d, len);
+    if (err == ESP_OK) err = nvs_commit(h);
+    nvs_close(h);
+    return err == ESP_OK;
+}
+
+static bool cfg_store_live_profile(const uint8_t *d, uint16_t len) { return !cfg_ready || cfg_store_to(cfg_active, 'p', d, len); }
+static void cfg_store_live_hand(const uint8_t *d, uint16_t len) { if (cfg_ready) cfg_store_to(cfg_active, 'h', d, len); }
+static void cfg_store_live_joy(const uint8_t *d, uint16_t len) { if (cfg_ready) cfg_store_to(cfg_active, 'j', d, len); }
+static void cfg_store_live_dummy(uint32_t v) { if (cfg_ready) cfg_store_to(cfg_active, 'd', &v, sizeof v); }
+static void cfg_store_live_retap(uint8_t ms) { if (cfg_ready) cfg_store_to(cfg_active, 'r', &ms, sizeof ms); }
+static bool cfg_ids(nvs_handle_t h, uint8_t *ids, size_t *count)
+{
+    size_t n = CONFIG_MAX;
+    if (nvs_get_blob(h, "ids", ids, &n) != ESP_OK) return false;
+    *count = n;
+    return n <= CONFIG_MAX;
+}
+
+static bool cfg_find(const uint8_t *ids, size_t n, uint8_t id)
+{
+    for (size_t i = 0; i < n; i++) if (ids[i] == id) return true;
+    return false;
+}
+
+static esp_err_t cfg_read_item(uint8_t id, char type, uint8_t *buf, size_t *len)
+{
+    nvs_handle_t h;
+    if (!cfg_open(&h, NVS_READONLY)) return ESP_FAIL;
+    char k[8];
+    cfg_key(k, type, id);
+    esp_err_t err = nvs_get_blob(h, k, buf, len);
+    nvs_close(h);
+    return err;
+}
+
+static bool cfg_read(uint8_t id, char type, uint8_t *buf, size_t *len) { return cfg_read_item(id, type, buf, len) == ESP_OK; }
+static void cfg_name(uint8_t id, char *out, size_t max)
+{
+    size_t n = max - 1;
+    out[0] = 0;
+    if (!cfg_read(id, 'n', (uint8_t *)out, &n)) return;
+    if (n >= max) n = max - 1;
+    out[n] = 0;
+}
+
+bool config_available(void) { return cfg_ready; }
+uint8_t config_active_id(void) { return cfg_active; }
+uint32_t config_generation(void) { return cfg_generation; }
+void config_lock(void) { xSemaphoreTake(cfg_mutex, portMAX_DELAY); }
+void config_unlock(void) { xSemaphoreGive(cfg_mutex); }
+
+static void cfg_json_string(char *out, size_t max, size_t *used, const char *s, size_t n)
+{
+    for (size_t i = 0; i < n && *used + 8 < max; i++) {
+        unsigned char c = (unsigned char)s[i];
+        if (c == '"' || c == '\\') { out[(*used)++] = '\\'; out[(*used)++] = (char)c; }
+        else if (c < 0x20) { *used += snprintf(out + *used, max - *used, "\\u%04x", c); }
+        else out[(*used)++] = (char)c;
+    }
+}
+
+uint16_t config_list(char *out, uint16_t max)
+{
+    if (!cfg_ready) { return snprintf(out, max, "{\"active\":0,\"items\":[]}"); }
+    nvs_handle_t h;
+    uint8_t ids[CONFIG_MAX];
+    size_t n = 0;
+    size_t used = 0;
+    if (!cfg_open(&h, NVS_READONLY)) return snprintf(out, max, "{\"active\":0,\"items\":[]}");
+    bool ok = cfg_ids(h, ids, &n);
+    nvs_close(h);
+    if (!ok) return snprintf(out, max, "{\"active\":0,\"items\":[]}");
+    used += snprintf(out + used, max - used, "{\"active\":%u,\"items\":[", cfg_active);
+    for (size_t i = 0; i < n && used + 64 < max; i++) {
+        char name[CONFIG_NAME_MAX + 1];
+        cfg_name(ids[i], name, sizeof name);
+        used += snprintf(out + used, max - used, "%s{\"id\":%u,\"name\":\"", i ? "," : "", ids[i]);
+        cfg_json_string(out, max, &used, name, strlen(name));
+        used += snprintf(out + used, max - used, "\"}");
+    }
+    used += snprintf(out + used, max - used, "]}");
+    return used;
+}
+
+static uint8_t cfg_new_id(nvs_handle_t h, const uint8_t *ids, size_t n)
+{
+    uint8_t stored_next = 1;
+    nvs_get_u8(h, "next", &stored_next);
+    unsigned next = stored_next ? stored_next : 1;
+    for (unsigned tries = 0; tries < 256; tries++, next = (next % 255) + 1) {
+        if (!cfg_find(ids, n, (uint8_t)next)) { nvs_set_u8(h, "next", (uint8_t)((next % 255) + 1)); return (uint8_t)next; }
+    }
+    return 0;
+}
+
+uint8_t config_create(const char *name, const uint8_t *draft, uint16_t draft_len,
+                      const uint8_t *model, uint16_t model_len)
+{
+    if (!cfg_ready || !name || edit_mode) return 0;
+    size_t nl = strnlen(name, CONFIG_NAME_MAX + 1);
+    if (!nl || nl > CONFIG_NAME_MAX) return 0;
+    if (draft) {
+        profile_t parsed;
+        if (!profile_parse(draft, draft_len, &parsed) || !model_len || model_len > CONFIG_MODEL_MAX) return 0;
+    }
+    nvs_handle_t h;
+    if (!cfg_open(&h, NVS_READWRITE)) return 0;
+    uint8_t ids[CONFIG_MAX];
+    size_t n = 0;
+    if (!cfg_ids(h, ids, &n) || n >= CONFIG_MAX) { nvs_close(h); return 0; }
+    for (size_t i = 0; i < n; i++) {
+        char old[CONFIG_NAME_MAX + 1];
+        cfg_name(ids[i], old, sizeof old);
+        if (!strcmp(old, name)) { nvs_close(h); return 0; }
+    }
+    uint8_t id = cfg_new_id(h, ids, n);
+    if (!id) { nvs_close(h); return 0; }
+    char nk[8];
+    cfg_key(nk, 'n', id);
+    esp_err_t err = nvs_set_blob(h, nk, name, nl);
+    // 先存齊新設定，再加入清單。另存時直接寫入編輯中的鍵位和模型。
+    for (size_t t = 0; err == ESP_OK && t < sizeof cfg_data_types; t++) {
+        char type = cfg_data_types[t];
+        char src[8], dst[8];
+        cfg_key(src, type, cfg_active);
+        cfg_key(dst, type, id);
+        size_t len = sizeof cfg_scratch;
+        if (draft && type == 'p') err = nvs_set_blob(h, dst, draft, draft_len);
+        else if (draft && type == 'm') err = nvs_set_blob(h, dst, model, model_len);
+        else {
+            err = nvs_get_blob(h, src, cfg_scratch, &len);
+            if (err == ESP_OK) err = nvs_set_blob(h, dst, cfg_scratch, len);
+            else if (err == ESP_ERR_NVS_NOT_FOUND) err = ESP_OK;
+        }
+    }
+    if (err == ESP_OK) {
+        ids[n] = id;
+        err = nvs_set_blob(h, "ids", ids, n + 1);
+        if (err == ESP_OK) err = nvs_commit(h);
+    }
+    if (err != ESP_OK) {
+        nvs_set_blob(h, "ids", ids, n);
+        nvs_erase_key(h, nk);
+        for (size_t t = 0; t < sizeof cfg_data_types; t++) {
+            cfg_key(nk, cfg_data_types[t], id);
+            nvs_erase_key(h, nk);
+        }
+        nvs_commit(h);
+    }
+    nvs_close(h);
+    if (err == ESP_OK) cfg_generation++;
+    return err == ESP_OK ? id : 0;
+}
+
+uint8_t config_rename(uint8_t id, const char *name)
+{
+    if (!cfg_ready || !name) return 0;
+    size_t nl = strnlen(name, CONFIG_NAME_MAX + 1);
+    if (!nl || nl > CONFIG_NAME_MAX) return 0;
+    nvs_handle_t h;
+    if (!cfg_open(&h, NVS_READWRITE)) return 0;
+    uint8_t ids[CONFIG_MAX];
+    size_t n = 0;
+    if (!cfg_ids(h, ids, &n) || !cfg_find(ids, n, id)) { nvs_close(h); return 0; }
+    nvs_close(h);
+    for (size_t i = 0; i < n; i++) {
+        char old[CONFIG_NAME_MAX + 1];
+        cfg_name(ids[i], old, sizeof old);
+        if (ids[i] != id && !strcmp(old, name)) return 0;
+    }
+    char k[8];
+    cfg_key(k, 'n', id);
+    if (!cfg_open(&h, NVS_READWRITE)) return 0;
+    esp_err_t err = nvs_set_blob(h, k, name, nl);
+    if (err == ESP_OK) err = nvs_commit(h);
+    nvs_close(h);
+    if (err == ESP_OK) cfg_generation++;
+    return err == ESP_OK ? id : 0;
+}
+
+static bool cfg_apply(uint8_t id);
+
+uint8_t config_delete(uint8_t id)
+{
+    if (!cfg_ready || id == 0 || (id == cfg_active && edit_mode)) return 0;
+    nvs_handle_t h;
+    if (!cfg_open(&h, NVS_READWRITE)) return 0;
+    uint8_t ids[CONFIG_MAX];
+    size_t n = 0;
+    if (!cfg_ids(h, ids, &n) || !cfg_find(ids, n, id)) { nvs_close(h); return 0; }
+    uint8_t old_ids[CONFIG_MAX];
+    size_t old_count = n;
+    memcpy(old_ids, ids, n);
+    const uint8_t old_active = cfg_active;
+    uint8_t fallback = old_active;
+    char k[8];
+    esp_err_t err = ESP_OK;
+    if (n == 1) {
+        fallback = cfg_new_id(h, ids, n);
+        if (!fallback) { nvs_close(h); return 0; }
+        const char name[] = "預設";
+        cfg_key(k, 'n', fallback);
+        err = nvs_set_blob(h, k, name, sizeof name - 1);
+    } else if (id == old_active) fallback = ids[0] == id ? ids[1] : ids[0];
+    if (err != ESP_OK || (id == old_active && !cfg_apply(fallback))) { nvs_close(h); return 0; }
+    for (size_t i = 0; i < n; i++) if (ids[i] == id) { for (size_t j = i; j + 1 < n; j++) ids[j] = ids[j + 1]; n--; break; }
+    if (!n) ids[n++] = fallback;
+    err = nvs_set_u8(h, "active", fallback);
+    if (err == ESP_OK) err = nvs_set_blob(h, "ids", ids, n);
+    if (err == ESP_OK) err = nvs_commit(h);
+    if (err != ESP_OK) {
+        nvs_set_blob(h, "ids", old_ids, old_count);
+        nvs_set_u8(h, "active", old_active);
+        nvs_commit(h);
+        nvs_close(h);
+        if (id == old_active) cfg_apply(old_active);
+        return 0;
+    }
+    cfg_active = fallback;
+    for (size_t t = 0; t < sizeof cfg_data_types; t++) { cfg_key(k, cfg_data_types[t], id); nvs_erase_key(h, k); }
+    cfg_key(k, 'n', id);
+    nvs_erase_key(h, k);
+    nvs_commit(h);
+    nvs_close(h);
+    cfg_generation++;
+    return id;
+}
+
+static bool cfg_apply(uint8_t id)
+{
+    static uint8_t pbuf[PROFILE_MAX_LEN], hbuf[HAND_MAX_LEN];
+    size_t plen = sizeof pbuf, hlen = sizeof hbuf;
+    esp_err_t have_profile = cfg_read_item(id, 'p', pbuf, &plen);
+    if (have_profile != ESP_OK && have_profile != ESP_ERR_NVS_NOT_FOUND) return false;
+    if (have_profile == ESP_OK) {
+        static profile_t test;
+        if (!profile_parse(pbuf, plen, &test)) return false;
+    }
+    bool have_hand = cfg_read(id, 'h', hbuf, &hlen);
+    if (have_hand) { static hand_t ht; if (!hand_parse(hbuf, hlen, &ht)) return false; }
+    uint8_t jblob[10];
+    size_t jlen = sizeof jblob;
+    bool have_joy = cfg_read(id, 'j', jblob, &jlen) && jlen == 10 && joy_style_valid(jblob[0]);
+    uint8_t dbuf[4];
+    size_t dlen = sizeof dbuf;
+    bool have_dummy = cfg_read(id, 'd', dbuf, &dlen) && dlen == 4;
+    uint32_t d = have_dummy ? (uint32_t)dbuf[0] | (uint32_t)dbuf[1] << 8 | (uint32_t)dbuf[2] << 16 | (uint32_t)dbuf[3] << 24 : 0;
+    cfg_loading = true;
+    bool ok = true;
+    if (have_profile == ESP_OK) ok = app_on_set_profile(EDIT_WEB, pbuf, (uint16_t)plen) != 0;
+    else {
+        uint8_t look_mode = load_ios() ? LOOK_RELAY : LOOK_SINGLE;
+        xSemaphoreTake(lock, portMAX_DELAY);
+        profile = (profile_t){.look_mode = look_mode};
+        raw_len = 0;
+        mapper_release(&mapper);
+        mapper.game_mode = false;
+        mapper.bag_open = 0;
+        writer = EDIT_WEB;
+        revision++;
+        xSemaphoreGive(lock);
+        nvs_handle_t h;
+        if (nvs_open("keymap", NVS_READWRITE, &h) == ESP_OK) {
+            nvs_erase_key(h, "profile");
+            nvs_commit(h);
+            nvs_close(h);
+        }
+    }
+    if (ok) {
+        if (have_hand) app_on_set_hand(EDIT_WEB, hbuf, (uint16_t)hlen);
+        else {
+            uint8_t empty[HAND_HEADER] = {'H', 'D', 2, 0};
+            app_on_set_hand(EDIT_WEB, empty, sizeof empty);
+        }
+    }
+    if (ok) {
+        if (have_joy) {
+            uint16_t cfg[8] = {jblob[1], jblob[2], jblob[3], jblob[4], jblob[5], (uint16_t)(jblob[6] | jblob[7] << 8), jblob[8], jblob[9]};
+            app_set_joy_cfg(EDIT_WEB, jblob[0], cfg);
+        } else {
+            joy_tune_t tune = joy_preset_tune(JOY_STYLE_DEFAULT);
+            uint16_t cfg[8] = {tune.roam_pct, tune.angle_deg, tune.arc_pct, tune.speed_pct, tune.sprint_jitter,
+                               tune.hold_ms, tune.curve_algo, tune.speed_var};
+            app_set_joy_cfg(EDIT_WEB, JOY_STYLE_DEFAULT, cfg);
+        }
+    }
+    if (ok) app_set_dummy(have_dummy ? (uint16_t)(d >> 16) : DUMMY_DEFAULT_X, have_dummy ? (uint16_t)d : DUMMY_DEFAULT_Y);
+    uint8_t retap = IOS_LOOK_RETAP_DEFAULT;
+    size_t rlen = sizeof retap;
+    if (ok) {
+        if (!cfg_read(id, 'r', &retap, &rlen)) retap = IOS_LOOK_RETAP_DEFAULT;
+        app_set_retap(retap);
+    }
+    cfg_loading = false;
+    return ok;
+}
+
+uint8_t config_activate(uint8_t id)
+{
+    if (!cfg_ready || !id || edit_mode) return 0;
+    nvs_handle_t h;
+    if (!cfg_open(&h, NVS_READONLY)) return 0;
+    uint8_t ids[CONFIG_MAX];
+    size_t n = 0;
+    bool found = cfg_ids(h, ids, &n) && cfg_find(ids, n, id);
+    nvs_close(h);
+    if (!found) return 0;
+    if (id == cfg_active) return id;
+    if (!cfg_apply(id)) return 0;
+    bool saved = cfg_open(&h, NVS_READWRITE);
+    if (saved) {
+        saved = nvs_set_u8(h, "active", id) == ESP_OK && nvs_commit(h) == ESP_OK;
+        nvs_close(h);
+    }
+    if (!saved) { cfg_apply(cfg_active); return 0; }
+    cfg_active = id;
+    return id;
+}
+
+uint8_t config_replace(uint8_t id, const uint8_t *draft, uint16_t draft_len, const uint8_t *model, uint16_t model_len)
+{
+    if (!cfg_ready || !id || !model_len || model_len > CONFIG_MODEL_MAX || edit_mode) return 0;
+    profile_t parsed;
+    if (!profile_parse(draft, draft_len, &parsed)) return 0;
+    nvs_handle_t h;
+    if (!cfg_open(&h, NVS_READWRITE)) return 0;
+    uint8_t ids[CONFIG_MAX];
+    size_t n;
+    if (!cfg_ids(h, ids, &n) || !cfg_find(ids, n, id)) { nvs_close(h); return 0; }
+    char pk[8], mk[8];
+    cfg_key(pk, 'p', id); cfg_key(mk, 'm', id);
+    size_t old_len = sizeof cfg_scratch;
+    esp_err_t old = nvs_get_blob(h, mk, cfg_scratch, &old_len);
+    if (old != ESP_OK && old != ESP_ERR_NVS_NOT_FOUND) { nvs_close(h); return 0; }
+    esp_err_t err = nvs_set_blob(h, mk, model, model_len);
+    if (err == ESP_OK) {
+        err = nvs_set_blob(h, pk, draft, draft_len);
+        if (err != ESP_OK) {
+            if (old == ESP_OK) nvs_set_blob(h, mk, cfg_scratch, old_len);
+            else nvs_erase_key(h, mk);
+        }
+        esp_err_t commit = nvs_commit(h);
+        if (err == ESP_OK) err = commit;
+    }
+    nvs_close(h);
+    if (err != ESP_OK) return 0;
+    if (id == cfg_active) {
+        cfg_loading = true;
+        app_on_set_profile(EDIT_WEB, draft, draft_len);
+        cfg_loading = false;
+    }
+    return id;
+}
+
+uint16_t config_get_model(uint8_t id, uint8_t *out, uint16_t max)
+{
+    size_t len = max;
+    if (!id || !cfg_read(id, 'm', out, &len)) return 0;
+    return (uint16_t)len;
+}
+
+bool config_set_model(const uint8_t *d, uint16_t len)
+{
+    if (!cfg_ready || !cfg_active || len > CONFIG_MODEL_MAX) return false;
+    return cfg_store_to(cfg_active, 'm', d, len);
+}
+
+// 舊版的預設位置在左上角，容易被工具列或遊戲控件擋住。只在第一次升級時把「仍然是舊預設」的位置搬到中央；
+// 使用者自己拖到別處的位置不動。每份配置和舊 keymap/usb 的鏡像各有一個一次性的完成標記。
+static bool cfg_is_old_dummy(uint32_t v)
+{
+    return (uint16_t)(v >> 16) == DUMMY_OLD_X && (uint16_t)v == DUMMY_OLD_Y;
+}
+
+static void cfg_center_old_dummy(void)
+{
+    const uint32_t fresh = (uint32_t)DUMMY_DEFAULT_X << 16 | DUMMY_DEFAULT_Y;
+    bool live_changed = false;
+    if (cfg_ready) {
+        nvs_handle_t h;
+        if (cfg_open(&h, NVS_READWRITE)) {
+            uint8_t done = 0;
+            if (nvs_get_u8(h, "dmig", &done) != ESP_OK) {
+                uint8_t ids[CONFIG_MAX];
+                size_t n = 0;
+                if (cfg_ids(h, ids, &n)) {
+                    for (size_t i = 0; i < n; i++) {
+                        char k[8];
+                        uint8_t d[4];
+                        size_t len = sizeof d;
+                        cfg_key(k, 'd', ids[i]);
+                        if (nvs_get_blob(h, k, d, &len) == ESP_OK && len == 4) {
+                            uint32_t v = (uint32_t)d[0] | (uint32_t)d[1] << 8 | (uint32_t)d[2] << 16 | (uint32_t)d[3] << 24;
+                            if (cfg_is_old_dummy(v)) {
+                                nvs_set_blob(h, k, &fresh, sizeof fresh);
+                                if (ids[i] == cfg_active) live_changed = true;
+                            }
+                        }
+                    }
+                }
+                nvs_set_u8(h, "dmig", 1);
+                nvs_commit(h);
+            }
+            nvs_close(h);
+        }
+    }
+    nvs_handle_t usb;
+    if (nvs_open("usb", NVS_READWRITE, &usb) == ESP_OK) {
+        uint8_t done = 0;
+        if (nvs_get_u8(usb, "dmig2", &done) != ESP_OK) {
+            uint32_t v;
+            if (nvs_get_u32(usb, "dummy", &v) == ESP_OK && cfg_is_old_dummy(v)) {
+                nvs_set_u32(usb, "dummy", fresh);
+                if (!cfg_ready) live_changed = true;
+            }
+            nvs_set_u8(usb, "dmig2", 1);
+            nvs_commit(usb);
+        }
+        nvs_close(usb);
+    }
+    if (live_changed) app_set_dummy(DUMMY_DEFAULT_X, DUMMY_DEFAULT_Y);
+    else if (!cfg_ready && dummy_gx == DUMMY_OLD_X && dummy_gy == DUMMY_OLD_Y) app_set_dummy(DUMMY_DEFAULT_X, DUMMY_DEFAULT_Y);
+}
+
+static void cfg_import_legacy(void)
+{
+    nvs_handle_t old;
+    if (nvs_open("keymap", NVS_READONLY, &old) != ESP_OK) return;
+    static uint8_t buf[CONFIG_MODEL_MAX];
+    size_t n = sizeof buf;
+    if (nvs_get_blob(old, "profile", buf, &n) == ESP_OK) cfg_store_to(1, 'p', buf, n);
+    n = sizeof buf;
+    if (nvs_get_blob(old, "hand", buf, &n) == ESP_OK) cfg_store_to(1, 'h', buf, n);
+    uint8_t j[10];
+    n = sizeof j;
+    if (nvs_get_blob(old, "joycfg", j, &n) == ESP_OK) cfg_store_to(1, 'j', j, n);
+    nvs_close(old);
+    nvs_handle_t usb;
+    uint32_t d;
+    if (nvs_open("usb", NVS_READONLY, &usb) == ESP_OK) {
+        if (nvs_get_u32(usb, "dummy", &d) == ESP_OK) cfg_store_to(1, 'd', &d, sizeof d);
+        nvs_close(usb);
+    }
+}
+
+static bool cfg_migrate_partition(nvs_handle_t dst)
+{
+    uint8_t ids[CONFIG_MAX];
+    size_t n = 0;
+    if (cfg_ids(dst, ids, &n) && n) return true;
+    nvs_handle_t src;
+    esp_err_t err = nvs_open("cfg", NVS_READWRITE, &src);
+    if (err != ESP_OK) return false;
+    if (!cfg_ids(src, ids, &n) || !n) { nvs_close(src); return true; }
+    const char fields[] = {'n', 'p', 'h', 'j', 'd', 'm', 'r'};
+    for (size_t i = 0; i < n && err == ESP_OK; i++) {
+        for (size_t t = 0; t < sizeof fields && err == ESP_OK; t++) {
+            char key[8];
+            cfg_key(key, fields[t], ids[i]);
+            size_t len = sizeof cfg_scratch;
+            err = nvs_get_blob(src, key, cfg_scratch, &len);
+            if (fields[t] == 'd' && err == ESP_ERR_NVS_TYPE_MISMATCH) {
+                uint32_t d;
+                err = nvs_get_u32(src, key, &d);
+                if (err == ESP_OK) { memcpy(cfg_scratch, &d, sizeof d); len = sizeof d; }
+            }
+            if (fields[t] == 'r' && err == ESP_ERR_NVS_NOT_FOUND) {
+                cfg_scratch[0] = app_get_retap(); len = 1; err = ESP_OK;
+            }
+            if (err == ESP_OK) err = nvs_set_blob(dst, key, cfg_scratch, len);
+            else if (err == ESP_ERR_NVS_NOT_FOUND) err = ESP_OK;
+        }
+    }
+    const char *meta[] = {"active", "next", "dmig"};
+    for (size_t i = 0; i < sizeof meta / sizeof meta[0] && err == ESP_OK; i++) {
+        uint8_t v;
+        err = nvs_get_u8(src, meta[i], &v);
+        if (err == ESP_OK) err = nvs_set_u8(dst, meta[i], v);
+        else if (err == ESP_ERR_NVS_NOT_FOUND) err = ESP_OK;
+    }
+    if (err == ESP_OK) err = nvs_set_blob(dst, "ids", ids, n);
+    if (err == ESP_OK) err = nvs_commit(dst);
+    if (err == ESP_OK) {
+        ESP_LOGI(TAG, "已將 %u 份配置搬到 config 分區", (unsigned)n);
+        if (nvs_erase_all(src) == ESP_OK) nvs_commit(src);
+    }
+    nvs_close(src);
+    return err == ESP_OK;
+}
+
+static void config_boot(void)
+{
+    nvs_handle_t h;
+    if (nvs_flash_init_partition("config") == ESP_OK &&
+        nvs_open_from_partition("config", "cfg", NVS_READWRITE, &h) == ESP_OK) {
+        cfg_partition = cfg_migrate_partition(h);
+        nvs_close(h);
+    }
+    if (!cfg_partition) ESP_LOGW(TAG, "使用原 NVS 配置空間");
+    uint8_t ids[CONFIG_MAX];
+    size_t n = 0;
+    if (!cfg_open(&h, NVS_READWRITE)) return;
+    if (!cfg_ids(h, ids, &n) || !n) {
+        const uint8_t one = 1;
+        const char *name = "預設";
+        nvs_set_blob(h, "ids", &one, 1);
+        nvs_set_blob(h, "n1", name, strlen(name));
+        nvs_set_u8(h, "active", 1);
+        nvs_set_u8(h, "next", 2);
+        nvs_commit(h);
+        nvs_close(h);
+        cfg_ready = true;
+        cfg_active = 1;
+        cfg_import_legacy();
+        cfg_store_live_retap(app_get_retap());
+        load_hand();                         // 舊分區沒有 joycfg 時補回預設
+        return;
+    }
+    uint8_t active = ids[0];
+    nvs_get_u8(h, "active", &active);
+    nvs_close(h);
+    cfg_ready = true;
+    if (!cfg_find(ids, n, active)) active = ids[0];
+    if (!config_activate(active)) cfg_active = active;
+}
+
+static void pc_config_request(void)
+{
+    unsigned id = atomic_exchange(&pc_want_cfg, 0);
+    bool list = atomic_exchange(&pc_want_cfg_list, false);
+    if (!id && !list) return;
+    static char out[CONFIG_LIST_MAX];
+    config_lock();
+    if (id) {
+        uint8_t applied = config_activate(id);
+        printf("#KMCS id=%u ok=%u\n", id, applied ? 1u : 0u);
+    }
+    uint32_t gen = config_generation();
+    if (list) config_list(out, sizeof out);
+    config_unlock();
+    if (list) printf("#KMC %lu %s\n", (unsigned long)gen, out);
 }
 
 uint16_t app_on_get_profile(uint8_t *out, uint16_t max)
@@ -763,6 +1359,7 @@ static void map_task(void *arg)
             mapper.joy_wait = usb_android_joy_wait();
             mapper_step(&mapper, &profile, &in, now);
         }
+        pc_mouse_mode = mapper.cursor_active || mapper.menu_active;
         map_stats.frames++;
         map_stats.late += late;
         if (mapper.touch[0].down) {
@@ -818,7 +1415,9 @@ void app_main(void)
     }
     ESP_ERROR_CHECK(err);
     lock = xSemaphoreCreateMutex();
-    assert(lock);
+    cfg_mutex = xSemaphoreCreateMutex();
+    assert(lock && cfg_mutex);
+    cfg_generation = esp_random();
     mapper_init(&mapper);
     mapper.offset_seed = (uint32_t)esp_timer_get_time();
     mapper.hand = &hand;
@@ -827,6 +1426,8 @@ void app_main(void)
     load_profile(ios);
     load_hand();
     load_dummy();
+    config_boot();
+    cfg_center_old_dummy();
     if (ios) {
         mapper.slot_limit = 6;              // iOS 觸控板 7 指，最後一格留給墊底手指（usb.c）
         // 接力交接拉長：iOS 新指的按下晚到，舊指太早放開時遊戲會短暫沒有視角手指，轉動一頓一頓（2026-12-09 實測黏手）
@@ -853,21 +1454,26 @@ void app_main(void)
     uint16_t last_cuts = 0;
     uint32_t last_drops = 0, last_errors = 0;
     uint32_t last = 0;
+    uint8_t mac[6];
+    esp_efuse_mac_get_default(mac);
     for (int tick = 0;; tick++) {
-        vTaskDelay(pdMS_TO_TICKS(500));
+        vTaskDelay(pdMS_TO_TICKS(50));
         apply_mode_request();
+        pc_config_request();
         // 給 Windows 程式讀的狀態行（每 0.5 秒）：手機有沒有接上、APP 懸浮窗在不在、用哪個輸入來源、app_on_flags
         xSemaphoreTake(lock, portMAX_DELAY);
         bool app = cursor_requested && now_ms() - cursor_request_ms < 3000;
         uint8_t style = mapper.joy_style, look = profile.look_mode;
         map_stats_t stats = map_stats;
-        if (!(tick & 1)) map_stats = (map_stats_t){0};
+        if (!(tick % 10)) map_stats = (map_stats_t){0};
         xSemaphoreGive(lock);
+        printf("#KM phone=%d app=%d src=%d flags=%u ios=%d fw=%lu mode=%u cfg=%u cfgrev=%lu board=%02X%02X%02X%02X%02X%02X\n",
+               usb_mounted(), app, active_src, app_on_flags(), usb_ios(), (unsigned long)FW_BUILD, pc_mouse_mode,
+               config_active_id(), (unsigned long)config_generation(), mac[0], mac[1], mac[2], mac[3], mac[4], mac[5]);
         // ios=（2026-12 起）：輸出模式 0 Android、1 iOS，Windows 程式的「手機系統」按鈕用；舊版 Windows 程式只讀前四個欄位
         // fw=（2026-12-14 第 2 版起）：固件版本，見 version.h
-        printf("#KM phone=%d app=%d src=%d flags=%u ios=%d fw=%lu\n", usb_mounted(), app, active_src, app_on_flags(), usb_ios(), (unsigned long)FW_BUILD);
         if (usb_ios()) usb_pad_dump();
-        if (tick & 1) continue;
+        if (tick % 10) continue;
         uint32_t n = usb_touch_reports(), busy, gap, downs;
         usb_touch_stats(&busy, &gap, &downs);
         portENTER_CRITICAL(&src_lock);

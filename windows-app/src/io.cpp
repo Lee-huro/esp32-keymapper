@@ -6,6 +6,7 @@
 //   - 連線：找板子、開串口、送 kmlink 幀（有變化就送，最快 1 ms 一幀；沒變化每 10 ms 一幀當心跳），讀板子的狀態行。
 //   - UI（main.cpp）：接管時把游標鎖在自己的視窗中央並藏起來，點擊落在自己身上；視窗失去焦點就結束接管。
 #include "app.h"
+#include "net.h"
 #include <setupapi.h>
 #include <mmsystem.h>
 #include <stdio.h>
@@ -50,8 +51,11 @@ static HANDLE changed;                      // 鍵鼠狀態變了：叫醒連線
 static HWND notify_wnd, input_wnd;
 static volatile bool running, capture_on, block_sys = true;
 static float scale = 1;
+static float look_scale = 1;
+static volatile int mouse_mode = -1;
 static std::wstring want_port;              // 使用者選的串口，空 = 自動
 static volatile LONG want_mode = -1;        // 要送給板子的換模式指令，-1 = 沒有
+static volatile LONG want_cfg = 0;
 static volatile bool paused, pause_ack;   // 燒錄中：不碰串口；pause_ack = 連線執行緒已經放掉串口
 
 static uint8_t mods, buttons;
@@ -209,8 +213,9 @@ static void mouse(const RAWMOUSE &m)
     EnterCriticalSection(&cs);
     bool moved = false;
     if (!(m.usFlags & MOUSE_MOVE_ABSOLUTE) && (m.lLastX || m.lLastY)) {   // 遠端桌面、繪圖板的絕對座標不管
-        frac_x += m.lLastX * scale;
-        frac_y += m.lLastY * scale;
+        float active_scale = mouse_mode > 0 ? look_scale : scale;
+        frac_x += m.lLastX * active_scale;
+        frac_y += m.lLastY * active_scale;
         int dx = (int)floorf(frac_x), dy = (int)floorf(frac_y);
         frac_x -= dx;
         frac_y -= dy;
@@ -276,7 +281,7 @@ static DWORD WINAPI input_thread(void *ready)
 // ================================================================ 連線執行緒
 
 static HANDLE port = INVALID_HANDLE_VALUE;
-static char line_buf[256];
+static char line_buf[14000];                 // #KMC 帶最多 32 份配置名稱的 JSON
 static int line_len;
 static DWORD last_status;                   // 上次收到狀態行的時間
 
@@ -314,8 +319,10 @@ static void set_status(const BoardStatus &n)
 {
     EnterCriticalSection(&cs);
     bool diff = n.board != st.board || n.open != st.open || n.phone != st.phone || n.app != st.app || n.src != st.src ||
-                n.flags != st.flags || n.port != st.port || n.ios != st.ios;
+                n.flags != st.flags || n.port != st.port || n.ios != st.ios || n.mouse_mode != st.mouse_mode ||
+                n.board_id != st.board_id || n.cfg_id != st.cfg_id || n.cfg_reply != st.cfg_reply || n.configs != st.configs;
     st = n;
+    mouse_mode = n.mouse_mode;
     LeaveCriticalSection(&cs);
     if (diff) PostMessageW(notify_wnd, WM_IO_STATUS, 0, 0);
 }
@@ -326,6 +333,23 @@ static BoardStatus get_status()
     BoardStatus s = st;
     LeaveCriticalSection(&cs);
     return s;
+}
+
+static void read_configs(const char *line, BoardStatus *s)
+{
+    char *json;
+    unsigned rev = strtoul(line + 5, &json, 10);
+    if (*json != ' ') return;
+    ++json;
+    Json root = parse_json(std::vector<uint8_t>(json, json + strlen(json)));
+    if (root["items"].t != Json::ARR || root["items"].a.size() > 32) return;
+    auto items = std::make_shared<std::vector<GameConfig>>();
+    for (const auto &c : root["items"].a) {
+        if (c["id"].t != Json::NUM || c["id"].n < 1 || c["id"].n > 255 || c["name"].t != Json::STR) return;
+        items->push_back({(unsigned)c["id"].n, wide(c["name"].s)});
+    }
+    s->configs = items;
+    s->cfg_list_rev = rev;
 }
 
 // 讀串口裡已經到的資料，找狀態行。回傳 false = 串口壞了（拔掉）
@@ -351,7 +375,22 @@ static bool read_lines(HANDLE h, BoardStatus *s)
                 s->ios = m && (m[5] == '0' || m[5] == '1') ? m[5] - '0' : -1;
                 const char *v = strstr(at, " fw=");
                 s->fw = v ? atoi(v + 4) : 0;
+                const char *mode = strstr(at, " mode=");
+                s->mouse_mode = mode ? atoi(mode + 6) : -1;
+                const char *cfg = strstr(at, " cfg="), *rev = strstr(at, " cfgrev="), *board = strstr(at, " board=");
+                uint64_t board_id = board ? strtoull(board + 7, nullptr, 16) : 0;
+                if (board_id != s->board_id) s->configs.reset();
+                s->board_id = board_id;
+                s->cfg_id = cfg ? strtoul(cfg + 5, nullptr, 10) : 0;
+                s->cfg_rev = rev ? strtoul(rev + 8, nullptr, 10) : 0;
                 last_status = GetTickCount();
+            } else if (!strncmp(line_buf, "#KMC ", 5)) read_configs(line_buf, s);
+            else {
+                unsigned id, ok;
+                if (sscanf(line_buf, "#KMCS id=%u ok=%u", &id, &ok) == 2 && id > 0 && id <= 255) {
+                    s->cfg_result = ok ? (int)id : -(int)id;
+                    s->cfg_reply++;
+                }
             }
             line_len = 0;
         } else if (line_len < (int)sizeof line_buf - 1) {
@@ -417,6 +456,12 @@ static void disconnect()
     set_status(BoardStatus());
 }
 
+static bool write_command(const char *command)
+{
+    DWORD len = (DWORD)strlen(command), sent = 0;
+    return WriteFile(port, command, len, &sent, nullptr) && sent == len;
+}
+
 static DWORD WINAPI link_thread(void *)
 {
     SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST);
@@ -428,6 +473,7 @@ static DWORD WINAPI link_thread(void *)
     LARGE_INTEGER freq, now;
     QueryPerformanceFrequency(&freq);
     double last_send = 0, last_rate = 0;
+    DWORD cfg_query_at = 0;
     std::wstring opened_for;
     while (running) {
         if (paused) {                       // 燒錄：送一幀全部放開後關掉串口，等恢復
@@ -454,10 +500,22 @@ static DWORD WINAPI link_thread(void *)
             opened_for = want_port;
             LeaveCriticalSection(&cs);
             have_sent = false;
+            cfg_query_at = 0;
         }
         WaitForSingleObject(changed, 1);
         BoardStatus bs = get_status();
         if (!read_lines(port, &bs)) { disconnect(); continue; }
+        LONG cfg = InterlockedExchange(&want_cfg, 0);
+        if (cfg && bs.board && bs.cfg_id) {
+            char cmd[24];
+            snprintf(cmd, sizeof cmd, "\n#KMCFG %ld\n", cfg);
+            if (!write_command(cmd)) { disconnect(); continue; }
+        }
+        if (bs.board && bs.cfg_id && (!bs.configs || bs.cfg_rev != bs.cfg_list_rev) &&
+            (!cfg_query_at || GetTickCount() - cfg_query_at >= 1000)) {
+            if (!write_command("\n#KMCFG\n")) { disconnect(); continue; }
+            cfg_query_at = GetTickCount();
+        }
         LONG mode = InterlockedExchange(&want_mode, -1);
         if (mode >= 0) {                    // 文字指令夾在幀之間，板子的 kmlink 解析會跳過它；開頭的換行先結束任何半截的行
             char cmd[24];
@@ -472,6 +530,7 @@ static DWORD WINAPI link_thread(void *)
         LeaveCriticalSection(&cs);
         if (switched || (opened_for.empty() && GetTickCount() - last_status > 3000)) { disconnect(); continue; }
         if (bs.board && GetTickCount() - last_status > 3000) bs.board = false;   // 手動模式：板子沒回應
+        if (!bs.board) bs.mouse_mode = -1;                                      // 沒有狀態列就不能沿用舊的視角模式
         set_status(bs);
 
         EnterCriticalSection(&cs);
@@ -547,6 +606,7 @@ void io::stop()
 void io::begin_capture()
 {
     if (capture_on) return;
+    mouse_mode = 0;
     clear_input();
     sync_held();
     capture_on = true;
@@ -557,6 +617,7 @@ void io::end_capture()
 {
     if (!capture_on) return;
     capture_on = false;
+    mouse_mode = 0;
     if (input_wnd) SendMessageW(input_wnd, WM_HOOK, 0, 0);
     clear_input();                          // 手機上的手指全部抬起
 }
@@ -586,7 +647,20 @@ void io::request_mode(bool ios)
     poke();
 }
 
-void io::set_scale(float s) { EnterCriticalSection(&cs); scale = s; LeaveCriticalSection(&cs); }
+void io::request_config(unsigned id)
+{
+    InterlockedExchange(&want_cfg, id);
+    poke();
+}
+
+void io::set_scale(float s) { set_scales(s, look_scale); }
+void io::set_scales(float normal, float look)
+{
+    EnterCriticalSection(&cs);
+    scale = normal;
+    look_scale = look;
+    LeaveCriticalSection(&cs);
+}
 void io::set_block_system(bool b) { block_sys = b; }
 void io::set_stop_key(unsigned mods, unsigned vk) { stop_mods = mods; stop_vk = vk; }
 BoardStatus io::status() { return get_status(); }

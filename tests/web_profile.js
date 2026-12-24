@@ -14,7 +14,7 @@ assert.strictEqual(P.fromBytes(P.toBytes(p)).lookMode, 0);
 p.rotation = 3; p.screenW = 2712; p.screenH = 1220; p.sensX = 1.5; p.sensY = .05; p.lookMode = 1; p.sprintOn = true; p.sprintReach = 3.45;
 const n = P.node(P.SWIPE, 0xE1, 1, 0); n.x2 = .25; n.y2 = 1; p.nodes.push(n);
 p.cursorX = .25; p.cursorY = .75; p.sprintAngle = 30; p.touchMs = 4;
-const m = P.node(P.MENU, 0x15, .6, .4); m.menuR = .2; m.menuSens = 1.5; m.size = .08; p.nodes.push(m);
+const m = P.node(P.MENU, 0x15, .6, .4); m.menuOrigin = 'button'; m.menuR = .2; m.menuSens = 1.5; m.size = .08; p.nodes.push(m);
 assert.deepStrictEqual(Array.from(P.toBytes(p)), Array.from(p1), '網頁和 APP 寫出的鍵位不同');
 
 // 讀回再寫出要一模一樣（APP 寫的、網頁寫的都一樣）
@@ -22,6 +22,24 @@ for (const b of [p1, p2]) assert.deepStrictEqual(Array.from(P.toBytes(P.fromByte
 const q = P.fromBytes(p1);
 assert(q.sprintOn && q.lookMode === 1 && q.nodes[6].type === P.MENU && Math.abs(q.nodes[6].menuSens - 1.5) < 1e-9 && q.sprintAngle === 30 && q.touchMs === 4);
 assert(P.fromBytes(p2).nodes.length === P.MAX_NODES && !P.fromBytes(p2).joyOn && !P.fromBytes(p2).lookOn);
+assert.strictEqual(q.nodes[6].menuOrigin, 'button');
+{
+  const profile = P.blank(), menu = P.node(P.MENU, 0x15, .6, .4);
+  profile.nodes.push(menu);
+  assert.strictEqual(P.fromBytes(P.toBytes(profile)).nodes[0].menuOrigin, 'center');
+  Object.assign(menu, { menuOrigin: 'custom', menuX: 0, menuY: .75, menuR: .125 });
+  const bytes = P.toBytes(profile);
+  const read = P.fromBytes(bytes).nodes[0];
+  assert.strictEqual(read.menuOrigin, 'custom');
+  assert.strictEqual(read.menuX, 0);
+  assert(Math.abs(read.menuY - .75) < 1 / 65535 && Math.abs(read.menuR - .125) < 1 / 65535);
+  assert.deepStrictEqual(P.toBytes(P.fromBytes(bytes)), bytes);
+  menu.menuOrigin = 'center';
+  const adopted = P.adopt(profile, P.toBytes(profile)).nodes[0];
+  assert.strictEqual(adopted.menuOrigin, 'center');
+  assert.strictEqual(adopted.menuX, 0);
+  assert.strictEqual(adopted.menuY, .75);
+}
 
 // 版本 1（APP 1.9.4 以前）也讀得懂：游標在中心、斜跑 45°
 const v1 = Uint8Array.from([...p1.slice(0, 36), ...p1.slice(44, 44 + 6 * 10)]);

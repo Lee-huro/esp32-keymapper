@@ -14,6 +14,7 @@ static uint16_t u16(const uint8_t *p) { return p[0] | (p[1] << 8); }
 //   [44]輪盤隨機框 x [46]y [48]w（0 = 不隨機） [50]h
 // 之後每個節點：版本 1、2 為 10 byte：type code x y x2 y2（背包鍵 NODE_BAG：x y = 打開的位置，x2 y2 = 關閉的位置）
 //   版本 3 為 18 byte，再加 [10]觸發旗標 NF_* [11]落點半徑（0 = 預設） [12]hold_ms [14]repeat_ms
+//   多功能鍵用 [10] 的 NF_MENU_CENTER/NF_MENU_CUSTOM 選擇長按起點，自訂時 [12]menu_x [14]menu_y
 //   [16]步驟起點 [17]步驟數（預留，目前必須為 0）
 // APP 和網頁只有用到版本 3 的功能時才寫版本 3，否則照舊寫版本 2
 bool profile_parse(const uint8_t *d, size_t len, profile_t *out)
@@ -57,8 +58,16 @@ bool profile_parse(const uint8_t *d, size_t len, profile_t *out)
         if (ver >= 3) {
             k->flags = p[10] & (NF_MASK | NF_STOP_RUN);
             if (p[11]) k->radius = p[11];
-            k->hold_ms = u16(p + 12);
-            k->repeat_ms = u16(p + 14);
+            if (k->type == NODE_MENU) {
+                k->flags |= p[10] & (NF_MENU_CENTER | NF_MENU_CUSTOM);
+                if (k->flags & NF_MENU_CUSTOM) {
+                    k->menu_x = u16(p + 12);
+                    k->menu_y = u16(p + 14);
+                }
+            } else {
+                k->hold_ms = u16(p + 12);
+                k->repeat_ms = u16(p + 14);
+            }
         }
     }
     return true;

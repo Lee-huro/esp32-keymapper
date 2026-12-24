@@ -45,6 +45,12 @@ int main(int c, char **v)
     assert(p.nodes[3].flags == (NF_TAP_PRESS | NF_HOLD_FIRST) && p.nodes[3].hold_ms == 100);
     assert(p.nodes[4].radius == 12 && !p.nodes[4].flags && p.nodes[5].radius == 5);
     assert(p.nodes[6].type == NODE_MENU && p.nodes[6].radius == 20 && p.nodes[6].x2 == 13107 && p.nodes[6].y2 == 384);
+    uint8_t *menu = b + PROFILE_HEADER_LEN + 6 * PROFILE_NODE_LEN;
+    menu[10] = NF_MENU_CENTER;
+    assert(profile_parse(b, n, &p) && p.nodes[6].flags == NF_MENU_CENTER);
+    menu[10] = NF_MENU_CUSTOM; menu[12] = 0x34; menu[13] = 0x12; menu[14] = 0xCD; menu[15] = 0xAB;
+    assert(profile_parse(b, n, &p) && p.nodes[6].flags == NF_MENU_CUSTOM);
+    assert(p.nodes[6].menu_x == 0x1234 && p.nodes[6].menu_y == 0xABCD && p.nodes[6].hold_ms == 0);
     b[43] = 1; assert(!profile_parse(b, n, &p)); b[43] = 0;                       // 步驟序列這一版還不支援
     b[PROFILE_HEADER_LEN + 17] = 1; assert(!profile_parse(b, n, &p)); b[PROFILE_HEADER_LEN + 17] = 0;
     b[2] = 4; assert(!profile_parse(b, n, &p)); b[2] = 3;

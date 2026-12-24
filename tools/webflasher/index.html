@@ -1,0 +1,134 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>ESP32 本地网页烧录</title>
+  <style>
+    :root{font:16px/1.5 system-ui,"Microsoft YaHei",sans-serif;color:#202124;background:#f3f5f9}*{box-sizing:border-box}body{margin:0}.wrap{max-width:760px;margin:40px auto;padding:0 18px 48px}h1{font-size:28px;margin:0 0 6px}.intro{color:#626a75;margin:0 0 22px}.card{background:white;border:1px solid #e1e5eb;border-radius:16px;padding:20px;margin:14px 0;box-shadow:0 5px 18px #15233a0a}.row{display:flex;gap:14px;flex-wrap:wrap}.field{flex:1;min-width:210px}label{display:block;font-weight:650;margin:0 0 7px}select,input[type=file]{width:100%;padding:10px;border:1px solid #ccd3dc;border-radius:9px;background:white;font:inherit}input[type=file]{padding:8px;font-size:14px}.hint{font-size:13px;color:#6b7280;margin-top:5px}.modes{display:grid;gap:10px}.mode{display:flex;gap:9px;align-items:flex-start;border:1px solid #e1e5eb;border-radius:10px;padding:12px;cursor:pointer}.mode input{margin-top:5px;accent-color:#1769e0}.mode b{display:block}.mode small{color:#69717d}.action{display:flex;align-items:center;gap:14px;flex-wrap:wrap}.primary{border:0;border-radius:10px;background:#1769e0;color:white;padding:12px 22px;font:inherit;font-weight:700;cursor:pointer}.primary:disabled{opacity:.5;cursor:wait}.status{color:#3e4651}.progress{height:8px;background:#e8ebf0;border-radius:8px;overflow:hidden;margin:15px 0 8px}.progress i{display:block;height:100%;width:0;background:#1769e0;transition:width .2s}pre{white-space:pre-wrap;overflow-wrap:anywhere;background:#111827;color:#d9e2f2;border-radius:10px;padding:14px;min-height:90px;max-height:260px;overflow:auto;font-size:12px}.warning{border-left:4px solid #d89b00;padding:8px 12px;background:#fff9e9;color:#654b08;border-radius:5px;font-size:14px}
+  </style>
+</head>
+<body>
+  <main class="wrap">
+    <h1>ESP32 本地网页烧录</h1>
+    <p class="intro">使用 Chrome 或 Edge 连接开发板的 USB 转串口接口。网页和烧录工具在本地运行。</p>
+
+    <section class="card">
+      <div class="row">
+        <div class="field"><label for="board">开发板</label><select id="board"><option value="B">S3-B · 触控输出板</option><option value="A">S3-A · 输入采集板</option></select></div>
+        <div class="field"><label for="baud">串口速度</label><select id="baud"><option value="460800">460800</option><option value="115200">115200（连接不稳定时使用）</option></select></div>
+      </div>
+      <div class="warning" style="margin-top:16px">请连接 CH343/USB 转串口接口。S3-A 原生 USB 口不能用于 ROM 串口烧录。两种方式都不会擦除键位和多配置数据；但只更新程序不会写入新分区表，旧板子首次必须先做一次完整写入。</div>
+    </section>
+
+    <section class="card">
+      <label>烧录方式</label>
+      <div class="modes">
+        <label class="mode"><input type="radio" name="mode" value="full" checked><span><b>完整写入</b><small>写入 bootloader、分区表和程序，保留键位、NVS 与多配置分区。首次使用多配置固件必须选这一项。</small></span></label>
+        <label class="mode"><input type="radio" name="mode" value="app"><span><b>仅更新程序</b><small>只写入应用程序，保留键位、配置和其他 Flash 内容。确认板上已经写过新分区表才使用。</small></span></label>
+      </div>
+    </section>
+
+    <section class="card" id="files">
+      <div class="field"><label for="app">应用程序 .bin</label><input id="app" type="file" accept=".bin,application/octet-stream"><div class="hint" id="appHint">选择对应板子的 app.bin。</div></div>
+      <div class="row" id="bootParts" style="margin-top:15px">
+        <div class="field"><label for="boot">Bootloader .bin</label><input id="boot" type="file" accept=".bin,application/octet-stream"><div class="hint">烧录地址 0x0000</div></div>
+        <div class="field"><label for="part">分区表 .bin</label><input id="part" type="file" accept=".bin,application/octet-stream"><div class="hint">烧录地址 0x8000</div></div>
+      </div>
+    </section>
+
+    <section class="card">
+      <div class="action"><button class="primary" id="flash">连接并开始烧录</button><span class="status" id="status">等待选择固件</span></div>
+      <div class="progress"><i id="bar"></i></div><div id="percent" class="hint">0%</div>
+      <pre id="log" aria-live="polite"></pre>
+    </section>
+    <p class="hint">本地使用：双击同目录的「启动烧录网页.bat」，再在浏览器打开 http://127.0.0.1:8765。</p>
+  </main>
+  <script type="module">
+    import { ESPLoader, Transport } from './esptool-js.bundle.js';
+
+    const $ = (selector) => document.querySelector(selector);
+    let busy = false;
+    const log = (message) => { $('#log').textContent += `${message}\n`; $('#log').scrollTop = $('#log').scrollHeight; };
+    const mode = () => document.querySelector('input[name="mode"]:checked').value;
+    const setStatus = (message) => { $('#status').textContent = message; };
+
+    function updateMode() {
+      const full = mode() === 'full';
+      $('#bootParts').hidden = !full;
+      $('#flash').textContent = full ? '连接并完整烧录' : '连接并更新程序';
+    }
+    document.querySelectorAll('input[name="mode"]').forEach((radio) => radio.addEventListener('change', updateMode));
+    $('#board').addEventListener('change', () => {
+      for (const id of ['app', 'boot', 'part']) document.getElementById(id).value = '';
+      $('#appHint').textContent = $('#board').value === 'B'
+        ? '选择 touch-side/build/touch_side.bin。'
+        : '选择 input-side/build/input_side.bin。';
+    });
+    for (const id of ['app', 'boot', 'part']) {
+      document.getElementById(id).addEventListener('change', (event) => {
+        const file = event.target.files[0];
+        if (file) log(`已选择 ${file.name}`);
+      });
+    }
+    updateMode();
+
+    $('#flash').addEventListener('click', async () => {
+      if (busy) return;
+      const files = mode() === 'full' ? [['boot', 0x0000], ['part', 0x8000], ['app', 0x10000]] : [['app', 0x10000]];
+      for (const [id] of files) {
+        if (!document.getElementById(id).files[0]) { setStatus('请先选择所有需要的固件文件'); return; }
+      }
+      if (!('serial' in navigator)) { setStatus('此浏览器不支持 Web Serial，请使用最新版 Chrome 或 Edge'); return; }
+
+      busy = true;
+      $('#flash').disabled = true;
+      $('#log').textContent = '';
+      $('#bar').style.width = '0%';
+      $('#percent').textContent = '0%';
+      let transport;
+      try {
+        const port = await navigator.serial.requestPort();
+        transport = new Transport(port, true);
+        const terminal = { clean: () => {}, writeLine: log, write: (text) => { if (text.trim()) log(text.trim()); } };
+        const loader = new ESPLoader({ transport, baudrate: Number($('#baud').value), terminal });
+        setStatus('正在连接 ESP32-S3…');
+        const chip = await loader.main();
+        log(`已连接：${chip}`);
+        const fileArray = [];
+        const totalBytes = files.reduce((total, [id]) => total + document.getElementById(id).files[0].size, 0);
+        for (const [id, address] of files) {
+          const file = document.getElementById(id).files[0];
+          fileArray.push({ data: new Uint8Array(await file.arrayBuffer()), address });
+          log(`已载入 ${file.name}，地址 0x${address.toString(16)}`);
+        }
+        setStatus('正在写入并校验…');
+        await loader.writeFlash({
+          fileArray,
+          flashSize: '4MB',
+          flashMode: 'dio',
+          flashFreq: '80m',
+          eraseAll: false,
+          compress: true,
+          reportProgress: (fileIndex, written, total) => {
+            const precedingBytes = files.slice(0, fileIndex).reduce((sum, [fileId]) => sum + document.getElementById(fileId).files[0].size, 0);
+            const percent = totalBytes ? Math.min(100, Math.round((precedingBytes + written) / totalBytes * 100)) : 0;
+            $('#bar').style.width = `${percent}%`;
+            $('#percent').textContent = `${percent}%`;
+          }
+        });
+        await loader.after('hard_reset');
+        setStatus('烧录完成，开发板已重启');
+        log('写入和校验成功。');
+      } catch (error) {
+        setStatus('烧录未完成');
+        log(`错误：${error?.message || error}`);
+      } finally {
+        if (transport) { try { await transport.disconnect(); } catch {} }
+        busy = false;
+        $('#flash').disabled = false;
+      }
+    });
+  </script>
+</body>
+</html>

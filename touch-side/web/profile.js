@@ -5,6 +5,7 @@
   const HOLD = 1, TOGGLE = 2, SWIPE = 3, MENU = 4, BAG = 5, MAX_NODES = 40;   // BAG：背包，(x,y) 打開、(x2,y2) 關閉
   // 按住類按鍵按下後的動作，和韌體的 NF_* 旗標對應；預設落點半徑（遊戲畫面像素）；連點最短間隔
   const MODE_HOLD = 0, MODE_TAP_PRESS = 1, MODE_REPEAT = 2, MODE_TAP_RELEASE = 3, RADIUS = 5, REPEAT_MIN = 45;
+  const TAP_HOLD_DEFAULT = 200;
   const SIZE = .054;                                   // 按鍵圈預設半徑，相對螢幕短邊；只用來對準，不寫入板子
   // APP 用 32 位 float 計算，這裡照樣捨入，兩邊寫出的位元組才會完全相同
   const F = Math.fround, round = v => Math.floor(v + .5);
@@ -43,8 +44,10 @@
 
   // ------------------------------------------------------------ 鍵位
   function node(type, code, x, y) {
-    return { type, code, x, y, x2: Math.min(1, F(F(x) + F(.1))), y2: y, size: SIZE, menuR: .2, menuSens: 1,
-             mode: MODE_HOLD, holdMs: 0, repeatMs: 100, radius: RADIUS, bagHold: false, stopRun: false };
+    const k = { type, code, x, y, x2: Math.min(1, F(F(x) + F(.1))), y2: y, size: SIZE, menuR: .2, menuSens: 1,
+                mode: MODE_HOLD, holdMs: 0, repeatMs: 100, radius: RADIUS, bagHold: false, stopRun: false };
+    if (type === MENU) Object.assign(k, { menuOrigin: 'center', menuX: .5, menuY: .5 });
+    return k;
   }
 
   const defaultLook = ios => ios ? 1 : 0;
@@ -112,7 +115,8 @@
 
   // 寫入板子的觸發旗標，只有按住類型和背包才有
   // stopRun（按下時取消切換的奔跑）任何類型都能用
-  const flags = k => trigger(k) | (k.stopRun ? 16 : 0);   // NF_STOP_RUN
+  const menuOriginFlag = k => k.type !== MENU || k.menuOrigin === 'button' ? 0 : k.menuOrigin === 'custom' ? 64 : 32;
+  const flags = k => trigger(k) | (k.stopRun ? 16 : 0) | menuOriginFlag(k);
   function trigger(k) {
     if (k.type === BAG) return k.bagHold ? 1 : 0;   // NF_BAG_HOLD
     if (k.type !== HOLD) return 0;
@@ -154,7 +158,8 @@
       if (v3) {
         const f = flags(k);
         u8(f); u8(k.radius === RADIUS ? 0 : Math.max(1, Math.min(255, k.radius)));
-        u16(f & 8 ? k.holdMs : 0); u16(f & 4 ? k.repeatMs : 0);
+        if (f & 64) { frac(k.menuX); frac(k.menuY); }
+        else { u16(f & 8 ? k.holdMs : 0); u16(f & 4 ? k.repeatMs : 0); }
         u8(0); u8(0);                                  // 預留給步驟序列
       }
     }
@@ -190,8 +195,12 @@
     for (let i = 0; i < count; i++) {
       const o = head + i * size, k = node(b[o], b[o + 1], f(o + 2), f(o + 4));
       if (k.type < HOLD || k.type > (v2 ? BAG : SWIPE)) return null;
-      if (k.type === MENU) { k.menuR = f(o + 6); k.menuSens = u16(o + 8) / 256; }
-      else { k.x2 = f(o + 6); k.y2 = f(o + 8); }
+      if (k.type === MENU) {
+        k.menuR = f(o + 6); k.menuSens = u16(o + 8) / 256;
+        const origin = v3 ? b[o + 10] & 96 : 0;
+        k.menuOrigin = origin & 64 ? 'custom' : origin & 32 ? 'center' : 'button';
+        if (k.menuOrigin === 'custom') { k.menuX = f(o + 12); k.menuY = f(o + 14); }
+      } else { k.x2 = f(o + 6); k.y2 = f(o + 8); }
       if (v3) {
         if (b[o + 17]) return null;
         k.stopRun = !!(b[o + 10] & 16);
@@ -224,11 +233,18 @@
         const d = (n.x - k.x) ** 2 + (n.y - k.y) ** 2;
         if (!used.has(i) && n.type === k.type && n.code === k.code && d < bestD) { best = i; bestD = d; }
       });
-      if (best >= 0) { used.add(best); k.size = old.nodes[best].size; }
+      if (best >= 0) {
+        used.add(best);
+        const previous = old.nodes[best];
+        k.size = previous.size;
+        if (k.type === MENU && k.menuOrigin === 'center' && Number.isFinite(previous.menuX) && Number.isFinite(previous.menuY)) {
+          k.menuX = previous.menuX; k.menuY = previous.menuY;
+        }
+      }
     }
     return q;
   }
 
-  const api = { adopt, HOLD, TOGGLE, SWIPE, MENU, BAG, MAX_NODES, MODE_HOLD, MODE_TAP_PRESS, MODE_REPEAT, MODE_TAP_RELEASE, RADIUS, REPEAT_MIN, SIZE, KEYS, GROUPS, CODES, keyName, node, blank, defaults, defaultLook, sprintY, sprintR, setJoyR, snapCursorSens, fitRange, uses, stopRunNote, toBytes, fromBytes };
+  const api = { adopt, HOLD, TOGGLE, SWIPE, MENU, BAG, MAX_NODES, MODE_HOLD, MODE_TAP_PRESS, MODE_REPEAT, MODE_TAP_RELEASE, RADIUS, REPEAT_MIN, TAP_HOLD_DEFAULT, SIZE, KEYS, GROUPS, CODES, keyName, node, blank, defaults, defaultLook, sprintY, sprintR, setJoyR, snapCursorSens, fitRange, uses, stopRunNote, toBytes, fromBytes };
   if (typeof module !== 'undefined') module.exports = api; else root.Profile = api;
 })(this);

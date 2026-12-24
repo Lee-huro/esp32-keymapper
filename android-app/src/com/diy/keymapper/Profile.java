@@ -10,6 +10,7 @@ final class Profile {
     static final float SIZE = .054f;                              // 按鍵圓圈預設半徑，相對螢幕短邊（約 21dp）
     /** 按住類按鍵按下後的動作；和韌體的 NF_* 旗標對應，見 common/mapper/profile.h */
     static final int MODE_HOLD = 0, MODE_TAP_PRESS = 1, MODE_REPEAT = 2, MODE_TAP_RELEASE = 3;
+    static final int TAP_HOLD_DEFAULT = 200;
     static final int RADIUS = 5, REPEAT_MIN = 45;                 // 預設落點隨機半徑（遊戲畫面像素）；連點最短間隔（韌體也是）
 
     static final class Node {
@@ -18,7 +19,7 @@ final class Profile {
         float size = SIZE;                                        // 圓圈半徑，只用來對準遊戲的按鈕，不寫入板子
         float menuR = .2f, menuSens = 1f;                         // 多功能：長按後手指可移動的半徑（相對螢幕高度）、鼠標靈敏度
         int mode = MODE_HOLD;                                     // 只對「按住」類型有效
-        int holdMs = 0;                                           // 按住多久才生效，0 = 立刻；「放開才點」不用
+        int holdMs = 0;                                           // 點按模式的長按判定或其他模式的觸發等待；0 = 預設
         int repeatMs = 100;                                       // 連點間隔
         int radius = RADIUS;                                      // 落點隨機半徑（遊戲畫面像素）
         boolean bagHold;                                          // 只對背包：true = 按住打開、放開關閉；false = 按一下切換
